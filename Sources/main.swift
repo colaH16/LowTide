@@ -62,7 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var backup = BackupFeature(
         conditions: { [unowned self] in self.backupConditions },
         log: { [unowned self] in self.log($0) },
-        changed: { [unowned self] in self.updateIcon() })
+        changed: { [unowned self] in self.updateIcon() },
+        networkRuleChanged: { [unowned self] in self.networkChanged() })
 
     private var enabled: Bool {
         get { defaults.object(forKey: Key.enabled) as? Bool ?? true }
@@ -223,12 +224,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 백업 제어용 네트워크 판단. 앱 종료 규칙의 설정과 무관하다.
+    /// 저데이터 막기를 끄면 저데이터 여부는 보지 않고 종량제·핫스팟인지만 본다.
     private func backupMode(_ path: NWPath) -> NetworkMode {
         guard path.status == .satisfied else { return .uncertain }
-        if !path.isConstrained && isTunneled && wifiPath == nil { return .confirming }
+        let blockLimited = backup.stopWhenLimited
+        if blockLimited && path.isConstrained { return .limited }
+        if isTunneled && wifiPath == nil { return .confirming }
         // VPN이 주 경로면 그 아래 Wi-Fi의 속성도 따른다
         let wifi = isTunneled && !isWired(path) && wifiPath?.status == .satisfied ? wifiPath : nil
-        if path.isConstrained || wifi?.isConstrained == true { return .limited }
+        if blockLimited && wifi?.isConstrained == true { return .limited }
         let hotspot = NWEndpoint.Host(iPhoneHotspotRouter)
         let wifiHotspot = wifi?.gateways.contains { if case .hostPort(hotspot, _) = $0 { return true } else { return false } } ?? false
         if path.isExpensive || wifi?.isExpensive == true || router == iPhoneHotspotRouter || wifiHotspot { return .metered }

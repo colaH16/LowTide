@@ -17,6 +17,7 @@ final class BackupFeature: NSObject {
     private let conditions: () -> BackupConditions
     private let log: (String) -> Void
     private let changed: () -> Void
+    private let networkRuleChanged: () -> Void
 
     private(set) var status = BackupStatus()
     private var timer: Timer?
@@ -37,7 +38,8 @@ final class BackupFeature: NSObject {
         func bump() { lock.lock(); value += 1; lock.unlock() }
     }
 
-    private var stopWhenLimited: Bool {
+    /// 저데이터 모드에서 백업을 막을지. 끄면 중지하지 않고 예약도 실행한다
+    private(set) var stopWhenLimited: Bool {
         get { defaults.object(forKey: Key.stopWhenLimited) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.stopWhenLimited) }
     }
@@ -46,10 +48,12 @@ final class BackupFeature: NSObject {
         set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Key.schedule) }
     }
 
-    init(conditions: @escaping () -> BackupConditions, log: @escaping (String) -> Void, changed: @escaping () -> Void) {
+    init(conditions: @escaping () -> BackupConditions, log: @escaping (String) -> Void, changed: @escaping () -> Void,
+         networkRuleChanged: @escaping () -> Void) {
         self.conditions = conditions
         self.log = log
         self.changed = changed
+        self.networkRuleChanged = networkRuleChanged
         let defaults = defaults
         controller = BackupController(system: LiveBackupSystem(), lastAttempt: defaults.object(forKey: Key.lastAttempt) as? Date,
                                       blocking: defaults.bool(forKey: Key.blocking)) {
@@ -155,7 +159,7 @@ final class BackupFeature: NSObject {
     // MARK: - 메뉴
 
     func addMenuItems(to menu: NSMenu) {
-        menu.addItem(item("저데이터 모드에서 Time Machine 백업 중지", #selector(toggleStop), on: stopWhenLimited))
+        menu.addItem(item("저데이터 모드에서 Time Machine 백업 막기", #selector(toggleStop), on: stopWhenLimited))
         if stopWhenLimited { menu.addItem(label("  \(watchDescription)")) }
         menu.addItem(item("LowTide로 Time Machine 백업 예약", #selector(toggleSchedule), on: schedule.enabled))
         if schedule.enabled {
@@ -265,8 +269,8 @@ final class BackupFeature: NSObject {
         stopWhenLimited.toggle()
         let value = stopWhenLimited
         stopVersion.bump()
-        // 저데이터 모드에서 켜면 다음 확인에서 바로 차단한다
         change { $0.stopWhenLimited = value }
+        networkRuleChanged()
     }
 
     private func update(_ edit: (inout BackupSchedule) -> Void) {

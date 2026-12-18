@@ -33,7 +33,8 @@ protocol BackupSystem {
 }
 
 enum NetworkMode {
-    /// 저데이터 모드. 실행 중인 백업을 중지하고 새로 시작하지 않는다
+    /// 저데이터 모드. 실행 중인 백업을 중지하고 새로 시작하지 않는다.
+    /// 막기 옵션이 꺼져 있으면 저데이터 모드여도 metered나 normal로 분류한다
     case limited
     /// 종량제 네트워크나 아이폰 핫스팟 확정. 백업을 중지하지는 않고, 예약은 allowMetered일 때만 시작한다
     case metered
@@ -54,7 +55,7 @@ struct BackupSchedule: Codable, Equatable {
     var quietEnd = 9 * 60
     var allowBattery = true
     var wiredOnly = false
-    /// 종량제 네트워크와 아이폰 핫스팟에서도 실행. 저데이터 모드에서는 이 값과 무관하게 시작하지 않는다
+    /// 종량제 네트워크와 아이폰 핫스팟에서도 실행. 저데이터 모드 막기가 켜져 있으면 그쪽이 우선한다
     var allowMetered = false
 }
 
