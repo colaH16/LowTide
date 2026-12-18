@@ -35,13 +35,13 @@ protocol BackupSystem {
 enum NetworkMode {
     /// 저데이터 모드. 실행 중인 백업을 중지하고 새로 시작하지 않는다
     case limited
-    /// 종량제 네트워크나 아이폰 핫스팟. 백업을 중지하지는 않지만 예약은 시작하지 않는다
+    /// 종량제 네트워크나 아이폰 핫스팟 확정. 백업을 중지하지는 않고, 예약은 allowMetered일 때만 시작한다
     case metered
     /// 연결 끊김·미확정. 하던 일을 그대로 유지하고 새로 시작하지 않는다
     case uncertain
     /// 잠자기에서 막 깼거나 일반 네트워크로 돌아온 듯하지만 아직 확정 전. 중지도 시작도 하지 않고 차단 상태만 유지한다
     case confirming
-    /// 일반 네트워크 확정. 이 상태가 settleInterval만큼 이어져야 예약을 시작한다
+    /// 일반 네트워크 확정. 같은 상태가 settleInterval만큼 이어져야 예약을 시작한다
     case normal
 }
 
@@ -54,6 +54,8 @@ struct BackupSchedule: Codable, Equatable {
     var quietEnd = 9 * 60
     var allowBattery = true
     var wiredOnly = false
+    /// 종량제 네트워크와 아이폰 핫스팟에서도 실행. 저데이터 모드에서는 이 값과 무관하게 시작하지 않는다
+    var allowMetered = false
 }
 
 /// 예약을 시작해도 되는지 판단할 때의 순간 상태
@@ -86,6 +88,20 @@ struct BackupStatus: Equatable {
 }
 
 extension BackupSchedule {
+    /// 이전 버전이 저장한 설정에 없는 항목은 기본값으로 둔다
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
+        intervalHours = try values.decodeIfPresent(Int.self, forKey: .intervalHours) ?? intervalHours
+        quietEnabled = try values.decodeIfPresent(Bool.self, forKey: .quietEnabled) ?? quietEnabled
+        quietStart = try values.decodeIfPresent(Int.self, forKey: .quietStart) ?? quietStart
+        quietEnd = try values.decodeIfPresent(Int.self, forKey: .quietEnd) ?? quietEnd
+        allowBattery = try values.decodeIfPresent(Bool.self, forKey: .allowBattery) ?? allowBattery
+        wiredOnly = try values.decodeIfPresent(Bool.self, forKey: .wiredOnly) ?? wiredOnly
+        allowMetered = try values.decodeIfPresent(Bool.self, forKey: .allowMetered) ?? allowMetered
+    }
+
     /// date가 제외 시간대 안이면 그 시간대가 끝나는 시각
     func quietEnd(after date: Date, calendar: Calendar) -> Date? {
         guard quietEnabled, quietStart != quietEnd else { return nil }
@@ -113,7 +129,8 @@ extension BackupSchedule {
 /// 외부 명령이 오래 걸릴 수 있으므로 시각은 판단할 때마다 다시 읽는다.
 final class BackupController {
     static let stopRetryInterval: TimeInterval = 10
-    static let stopTimeout: TimeInterval = 60
+    /// macOS는 중지 요청 뒤 약 60초를 기다렸다가 백업을 강제로 끝낸다. 그보다 길어야 정상 중지를 실패로 표시하지 않는다
+    static let stopTimeout: TimeInterval = 90
     /// 일반 네트워크 복귀·실행·잠자기 복귀 직후에 밀린 백업이 곧바로 시작되지 않게 두는 여유
     static let settleInterval: TimeInterval = 600
 
@@ -130,7 +147,8 @@ final class BackupController {
     var stopWhenLimited = true { didSet { if !stopWhenLimited { endBlocking() } } }
 
     private var mode = NetworkMode.confirming
-    private var normalSince: TimeInterval?
+    /// 지금의 일반 또는 종량제 네트워크가 확정된 시각
+    private var settledSince: TimeInterval?
     private var lastStopCommand: TimeInterval?
     private var stopStarted: TimeInterval?
     /// 중지 명령이 접수됐는지. 다른 이유로 끝난 백업을 중지 횟수에 넣지 않기 위해 구분한다
@@ -150,7 +168,7 @@ final class BackupController {
     }
 
     func setNetwork(_ new: NetworkMode) {
-        if new != .normal { normalSince = nil } else if mode != .normal { normalSince = uptime() }
+        if new != .normal && new != .metered { settledSince = nil } else if mode != new { settledSince = uptime() }
         mode = new
         // 다음 확인 전에 연결이 끊겨도 차단이 누락되지 않게 여기서 확정한다
         if new == .limited && stopWhenLimited { status.blocking = true }
@@ -242,7 +260,7 @@ final class BackupController {
 
     private func dueDate(_ info: TimeMachineInfo) -> (due: Date, isDue: Bool) {
         let now = now(), uptime = uptime()
-        let due = schedule.dueDate(now: now, settleRemaining: Self.settleInterval - (uptime - (normalSince ?? uptime)),
+        let due = schedule.dueDate(now: now, settleRemaining: Self.settleInterval - (uptime - (settledSince ?? uptime)),
                                    lastSuccess: info.lastSuccess, lastAttempt: status.lastAttempt, calendar: calendar)
         return (due, due <= now)
     }
@@ -250,9 +268,9 @@ final class BackupController {
     private func decide(conditions: BackupConditions, info: TimeMachineInfo) -> ScheduleDecision {
         switch mode {
         case .limited: return .blocked("저데이터 모드")
-        case .metered: return .blocked("종량제 네트워크 또는 핫스팟")
         case .uncertain, .confirming: return .blocked("네트워크 연결 확인 중")
-        case .normal: break
+        case .metered where !schedule.allowMetered: return .blocked("종량제 네트워크 또는 핫스팟")
+        case .metered, .normal: break
         }
         if !conditions.onAdapter && !schedule.allowBattery { return .blocked("어댑터 전원 아님") }
         if !conditions.wired && schedule.wiredOnly { return .blocked("유선 연결 아님") }

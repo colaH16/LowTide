@@ -91,12 +91,15 @@ do { // 명령이 먹지 않는 경우
     let rig = Rig(); let t = at(18, 13)
     rig.system.state = .running; rig.system.afterStop = .running
     rig.network(.limited, t)
-    for s in stride(from: 0.0, through: 60, by: 5) { rig.tick(t + s) }
-    expect(rig.system.stops == 7, "10초 간격으로만 재시도: \(rig.system.stops)")
+    for s in stride(from: 0.0, through: 90, by: 5) {
+        rig.tick(t + s)
+        if s == 65 { expect(rig.controller.status.watchError == nil, "macOS가 강제로 끝내기 전에는 실패로 표시하지 않음") }
+    }
+    expect(rig.system.stops == 10, "10초 간격으로만 재시도: \(rig.system.stops)")
     expect(rig.controller.status.watchError != nil, "멈추지 않으면 오류 표시")
-    rig.system.stopError = "거부됨"; rig.tick(t + 70)
+    rig.system.stopError = "거부됨"; rig.tick(t + 100)
     expect(rig.controller.status.watchError == "백업 중지 실패: 거부됨", "명령 실패 이유 표시")
-    rig.system.state = .idle; rig.tick(t + 75)
+    rig.system.state = .idle; rig.tick(t + 105)
     expect(rig.controller.status.watchError == nil, "해결되면 오류 제거")
 }
 do { // 저데이터 → 끊김 → 저데이터, 그리고 복귀
@@ -295,6 +298,26 @@ do { // 시작 실패 표시
     let rig = Rig(schedule: on()); rig.system.startError = "디스크 없음"
     rig.network(.normal, at(18, 9)); rig.tick(at(18, 12)); rig.tick(at(18, 12, 1))
     expect(rig.controller.status.startError == "디스크 없음" && rig.system.starts == 1, "실패 이유를 남기고 연달아 재시도하지 않음")
+}
+
+do { // 종량제·핫스팟 허용
+    let rig = Rig(schedule: on { $0.allowMetered = true })
+    rig.network(.metered, at(18, 9)); rig.tick(at(18, 9, 9))
+    expect(rig.system.starts == 0, "허용해도 연결 직후 10분은 대기")
+    rig.network(.metered, at(18, 9, 9)); rig.tick(at(18, 9, 10))
+    expect(rig.system.starts == 1, "허용하면 종량제·핫스팟에서 시작")
+    rig.network(.limited, at(18, 12)); rig.tick(at(18, 13))
+    expect(rig.system.starts == 1, "허용해도 저데이터 모드에서는 시작 금지")
+    rig.network(.normal, at(18, 14)); rig.network(.metered, at(18, 14, 9)); rig.tick(at(18, 14, 11))
+    expect(rig.system.starts == 1, "네트워크 종류가 바뀌면 다시 10분 대기")
+}
+do { // 1.1.0이 저장한 설정
+    let old = Data(#"{"quietEnd":540,"quietEnabled":true,"quietStart":1200,"enabled":true,"intervalHours":3,"allowBattery":false,"wiredOnly":true}"#.utf8)
+    let decoded = try? JSONDecoder().decode(BackupSchedule.self, from: old)
+    expect(decoded == BackupSchedule(enabled: true, intervalHours: 3, quietEnabled: true, quietStart: 1200, quietEnd: 540, allowBattery: false, wiredOnly: true, allowMetered: false),
+           "이전 설정을 잃지 않고 새 옵션은 꺼짐")
+    let new = on { $0.allowMetered = true }
+    expect((try? JSONDecoder().decode(BackupSchedule.self, from: JSONEncoder().encode(new))) == new, "새 옵션 저장과 복원")
 }
 
 // MARK: 출력 해석

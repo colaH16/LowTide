@@ -73,9 +73,9 @@ final class BackupFeature: NSObject {
         change { $0.setNetwork(new) }
     }
 
-    /// 일반 네트워크가 감지됐지만 아직 확정 전
-    func normalDetected() {
-        if mode == .normal { conditionsChanged() } else { setNetwork(.confirming) }
+    /// 저데이터가 아닌 네트워크가 감지됐지만 아직 확정 전. 같은 상태가 이어지는 중이면 10분 대기를 다시 시작하지 않는다
+    func detected(_ new: NetworkMode) {
+        if mode == new { conditionsChanged() } else { setNetwork(.confirming) }
     }
 
     /// 연결이 끊겼지만 아직 확정 전. 확정을 기다리던 중이면 계속 기다린다
@@ -214,6 +214,7 @@ final class BackupFeature: NSObject {
 
         menu.addItem(item("배터리 사용 중에도 실행", #selector(toggleBattery), on: current.allowBattery))
         menu.addItem(item("유선 연결일 때만 실행", #selector(toggleWired), on: current.wiredOnly))
+        menu.addItem(item("종량제 네트워크·핫스팟에서도 실행", #selector(toggleMetered), on: current.allowMetered))
         if FileManager.default.fileExists(atPath: tmectlPath) {
             menu.addItem(.separator())
             menu.addItem(item("TimeMachineEditor 설정 가져오기", #selector(importEditor)))
@@ -279,6 +280,7 @@ final class BackupFeature: NSObject {
     @objc private func toggleQuiet() { update { $0.quietEnabled.toggle() } }
     @objc private func toggleBattery() { update { $0.allowBattery.toggle() } }
     @objc private func toggleWired() { update { $0.wiredOnly.toggle() } }
+    @objc private func toggleMetered() { update { $0.allowMetered.toggle() } }
     @objc private func setInterval(_ sender: NSMenuItem) { update { $0.intervalHours = sender.tag } }
     @objc private func setQuietStart(_ sender: NSMenuItem) { update { $0.quietStart = sender.tag } }
     @objc private func setQuietEnd(_ sender: NSMenuItem) { update { $0.quietEnd = sender.tag } }

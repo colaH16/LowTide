@@ -243,8 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch backupMode(path) {
             case .limited: backup.setNetwork(.limited)
             case .uncertain: backup.disconnectDetected()
-            case .metered: backup.setNetwork(.confirming)
-            case .normal, .confirming: backup.normalDetected()
+            case let new: backup.detected(new)
             }
         }
         scheduleEvaluate()
@@ -363,8 +362,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(toggle("제한 네트워크에서 앱 종료", on: enabled, #selector(toggleEnabled)))
-        menu.addItem(toggle("종량제 네트워크도 포함", on: includeExpensive, #selector(toggleExpensive)))
-        menu.addItem(toggle("아이폰 핫스팟 자동 감지", on: detectHotspot, #selector(toggleHotspot)))
+        menu.addItem(toggle("종량제 네트워크에서도 앱 종료", on: includeExpensive, #selector(toggleExpensive)))
+        menu.addItem(toggle("아이폰 핫스팟에서도 앱 종료", on: detectHotspot, #selector(toggleHotspot)))
         menu.addItem(listMenuItem(.network))
         if installedIDs(.network).contains(where: isRunning) {
             menu.addItem(action("지금 종료", #selector(manualQuitNetwork)))
@@ -421,7 +420,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var networkDescription: String {
         guard let p = lastPath else { return "확인 중…" }
         guard p.status == .satisfied else { return "연결 없음" }
-        return limitReason(p).map { "\($0)\(networkBlocking ? " → 차단 중" : "")" } ?? "일반"
+        // 앱 종료 옵션과 무관하게 실제 네트워크 종류를 보여준다
+        let kind = p.isConstrained ? "저데이터 모드" : router == iPhoneHotspotRouter ? "아이폰 핫스팟"
+            : p.isExpensive ? "종량제 네트워크" : "일반"
+        return kind + (networkBlocking ? " → 앱 종료 중" : "")
     }
 
     private var wifiDescription: String {
