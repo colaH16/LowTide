@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
             delegate.backup.conditionsChanged()
             delegate.scheduleEvaluate()
         }, context)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
         log("power source=\(powerSource)")
         scheduleEvaluate()

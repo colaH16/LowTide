@@ -208,6 +208,8 @@ final class BackupFeature: NSObject {
         let interval = NSMenuItem(title: "간격: \(Self.interval(current.intervalMinutes))", action: nil, keyEquivalent: "")
         interval.submenu = choices(Set([30, 45] + [1, 2, 3, 4, 6, 12, 24].map { $0 * 60 } + [current.intervalMinutes]).sorted(),
                                    selected: current.intervalMinutes, #selector(setInterval(_:)), Self.interval)
+        interval.submenu?.addItem(.separator())
+        interval.submenu?.addItem(item("직접 입력…", #selector(enterInterval)))
         menu.addItem(interval)
 
         menu.addItem(item("제외 시간대 사용", #selector(toggleQuiet), on: current.quietEnabled))
@@ -292,6 +294,10 @@ final class BackupFeature: NSObject {
     @objc private func toggleWired() { update { $0.wiredOnly.toggle() } }
     @objc private func toggleMetered() { update { $0.allowMetered.toggle() } }
     @objc private func setInterval(_ sender: NSMenuItem) { update { $0.intervalMinutes = sender.tag } }
+    @objc private func enterInterval() {
+        guard let minutes = IntervalPrompt(current: schedule.intervalMinutes, describe: Self.interval).run() else { return }
+        update { $0.intervalMinutes = minutes }
+    }
     @objc private func setQuietStart(_ sender: NSMenuItem) { update { $0.quietStart = sender.tag } }
     @objc private func setQuietEnd(_ sender: NSMenuItem) { update { $0.quietEnd = sender.tag } }
 

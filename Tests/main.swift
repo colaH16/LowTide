@@ -239,6 +239,10 @@ do { // AC-041 45분 간격과 저장 형식
     let short = Rig(schedule: on { $0.intervalMinutes = 10 }); short.network(.normal, at(18, 9)); short.tick(at(18, 12)); short.tick(at(18, 12, 1))
     expect(!short.controller.status.retrying && short.controller.status.decision == .wait(until: at(18, 12, 10)), "간격이 15분보다 짧으면 다음 회차가 먼저")
 }
+do { // AC-043, AC-044 간격 직접 입력
+    for (text, minutes) in [("30", 30), ("90", 90), (" 45 ", 45), ("2880", 2880)] { expect(BackupSchedule.customInterval(text) == minutes, "직접 입력 \(text)") }
+    for text in ["", " ", "29", "2881", "0", "-60", "1.5", "2시간", "99999999999999999999"] { expect(BackupSchedule.customInterval(text) == nil, "직접 입력 거부 \(text)") }
+}
 do { // AC-029, AC-030 실패하면 15분 뒤 한 번만 재시도
     var flags: [Bool] = []
     let rig = Rig(schedule: on(), saved: { flags.append($1) })

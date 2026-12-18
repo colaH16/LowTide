@@ -33,6 +33,7 @@ macOS의 저데이터 모드를 켜도 데이터를 계속 쓰는 앱이 있고,
 - 백업이 시작되고 실제로 멈출 때까지는 데이터가 나갈 수 있습니다.
 - 예약은 macOS 백업 빈도가 **수동**이고 TimeMachineEditor의 Backups가 꺼져 있을 때만 동작합니다. LowTide가 이 설정을 바꾸지는 않습니다.
 - TimeMachineEditor를 지웠는데도 `TimeMachineEditor 상태 확인 불가`가 나오면 `/Library/TimeMachineEditor` 폴더가 남아 있는 것입니다. 이 폴더까지 지워야 예약이 시작됩니다. Homebrew로 설치했다면 `brew uninstall --zap timemachineeditor`로 함께 지울 수 있습니다.
+- 간격은 목록에서 고르거나 30분에서 2일까지 직접 입력합니다.
 - 예약 백업이 완료되지 않으면 15분 뒤 한 번만 다시 시도합니다.
 - 네트워크가 바뀌거나 잠자기에서 깨면 10분 뒤부터 예약 백업을 시작합니다.
 

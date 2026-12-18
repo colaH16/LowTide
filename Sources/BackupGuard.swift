@@ -91,6 +91,14 @@ struct BackupStatus: Equatable {
 }
 
 extension BackupSchedule {
+    /// 직접 입력할 수 있는 간격(분): 30분 ~ 2일. TimeMachineEditor에서 가져온 값에는 적용하지 않는다
+    static let customIntervals = 30...(2 * 24 * 60)
+
+    /// 입력한 글자를 간격으로 바꾼다. 받을 수 없는 값이면 nil
+    static func customInterval(_ text: String) -> Int? {
+        Int(text.trimmingCharacters(in: .whitespaces)).flatMap { customIntervals.contains($0) ? $0 : nil }
+    }
+
     /// 1.1.2까지는 간격을 시간 단위로 저장했다
     private enum OldKeys: String, CodingKey { case intervalHours }
 

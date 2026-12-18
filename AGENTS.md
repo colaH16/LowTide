@@ -39,6 +39,7 @@ LowTide에서 일하는 에이전트를 위한 짧은 안내다. 앱 소개와 �
 | `Sources/BackupGuard.swift` | 백업 판단. 시스템을 직접 부르지 않는다 |
 | `Sources/BackupSystem.swift` | `tmutil` 등 명령 실행과 출력 해석 |
 | `Sources/BackupFeature.swift` | 백업 설정 저장, 주기 확인, 메뉴 |
+| `Sources/IntervalPrompt.swift` | 백업 간격을 직접 입력하는 창 |
 | `Tests/main.swift` | 가짜 시스템으로 돌리는 테스트 |
 
 ```bash
