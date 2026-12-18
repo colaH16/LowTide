@@ -5,10 +5,11 @@ import ServiceManagement
 import SystemConfiguration
 import UniformTypeIdentifiers
 
-// 규칙 두 개:
+// 앱 종료 규칙 두 개:
 // 1. 제한된 네트워크(저데이터 모드 / 종량제 / 아이폰 핫스팟)가 주 경로면 사용자가 고른 앱 종료
 // 2. 배터리 전원이면 사용자가 고른 앱 종료
 // 어느 규칙에도 안 걸리게 되면 LowTide가 종료했던 앱만 다시 실행한다.
+// Time Machine 백업 제어는 이 규칙들과 별개다 (BackupFeature).
 
 // 본체가 띄우는 별도 동기화 엔진. 본체와 같이 종료만 하고 재실행은 본체에 맡긴다.
 // OneDrive는 독립 설치판(com.microsoft.OneDrive)과 App Store판(com.microsoft.OneDrive-mac)이 따로 있음
@@ -47,8 +48,8 @@ enum Key {
 let iPhoneHotspotRouter = "172.20.10.1"
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let monitor = NWPathMonitor()
-    private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var monitor: NWPathMonitor?
+    private var wifiMonitor: NWPathMonitor?
     private var statusItem: NSStatusItem!
     private var debounce: DispatchWorkItem?
     private var lastPath: NWPath?
@@ -58,6 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var networkReason = ""
     private let defaults = UserDefaults.standard
     private let store = SCDynamicStoreCreate(nil, "LowTide" as CFString, nil, nil)
+    private lazy var backup = BackupFeature(
+        conditions: { [unowned self] in self.backupConditions },
+        log: { [unowned self] in self.log($0) },
+        changed: { [unowned self] in self.updateIcon() })
 
     private var enabled: Bool {
         get { defaults.object(forKey: Key.enabled) as? Bool ?? true }
@@ -110,33 +115,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appLaunched(_:)),
             name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(didWake),
+            name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(willSleep),
+            name: NSWorkspace.willSleepNotification, object: nil)
 
-        monitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.lastPath = path
-                self.log("path status=\(path.status) constrained=\(path.isConstrained) expensive=\(path.isExpensive) primary=\(self.primaryInterface ?? "-") router=\(self.router ?? "-")")
-                self.scheduleEvaluate()
-            }
-        }
-        monitor.start(queue: .global(qos: .utility))
-
-        wifiMonitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async { self?.wifiPath = path }
-        }
-        wifiMonitor.start(queue: .global(qos: .utility))
+        startMonitors()
 
         let context = Unmanaged.passUnretained(self).toOpaque()
         if let source = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
             let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
             delegate.log("power source=\(delegate.powerSource)")
+            delegate.backup.conditionsChanged()
             delegate.scheduleEvaluate()
         }, context)?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
         }
         log("power source=\(powerSource)")
         scheduleEvaluate()
+    }
+
+    /// 다시 호출하면 이전 경로 정보를 버리고 현재 경로를 새로 받는다.
+    private func startMonitors() {
+        monitor?.cancel()
+        wifiMonitor?.cancel()
+        lastPath = nil
+        wifiPath = nil
+
+        let monitor = NWPathMonitor(), wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+        self.monitor = monitor
+        self.wifiMonitor = wifiMonitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            DispatchQueue.main.async {
+                guard let self, let monitor, self.monitor === monitor else { return }
+                self.lastPath = path
+                self.log("path status=\(path.status) constrained=\(path.isConstrained) expensive=\(path.isExpensive) primary=\(self.primaryInterface ?? "-") router=\(self.router ?? "-")")
+                self.networkChanged()
+            }
+        }
+        wifiMonitor.pathUpdateHandler = { [weak self, weak wifiMonitor] path in
+            DispatchQueue.main.async {
+                guard let self, let wifiMonitor, self.wifiMonitor === wifiMonitor else { return }
+                self.wifiPath = path
+                // VPN이 주 경로면 Wi-Fi 쪽 변화로 백업 판단이 바뀔 수 있다
+                self.networkChanged()
+            }
+        }
+        monitor.start(queue: .global(qos: .utility))
+        wifiMonitor.start(queue: .global(qos: .utility))
     }
 
     /// 네트워크 전환·충전기 접촉 불량 같은 깜빡임 방지
@@ -154,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             networkReason = limit ?? ""
             networkBlocking = enabled && limit != nil
         }
+        if let path = lastPath { backup.setNetwork(backupMode(path)) }
         batteryBlocking = batteryEnabled && onBattery
 
         let blocked = blockedIDs
@@ -190,6 +220,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if includeExpensive && path.isExpensive { return "종량제 네트워크" }
         if detectHotspot && router == iPhoneHotspotRouter { return "아이폰 핫스팟" }
         return nil
+    }
+
+    /// 백업 제어용 네트워크 판단. 앱 종료 규칙의 설정과 무관하다.
+    private func backupMode(_ path: NWPath) -> NetworkMode {
+        guard path.status == .satisfied else { return .uncertain }
+        if !path.isConstrained && isTunneled && wifiPath == nil { return .confirming }
+        // VPN이 주 경로면 그 아래 Wi-Fi의 속성도 따른다
+        let wifi = isTunneled && !isWired(path) && wifiPath?.status == .satisfied ? wifiPath : nil
+        if path.isConstrained || wifi?.isConstrained == true { return .limited }
+        let hotspot = NWEndpoint.Host(iPhoneHotspotRouter)
+        let wifiHotspot = wifi?.gateways.contains { if case .hostPort(hotspot, _) = $0 { return true } else { return false } } ?? false
+        if path.isExpensive || wifi?.isExpensive == true || router == iPhoneHotspotRouter || wifiHotspot { return .metered }
+        // VPN 아래에서 무엇을 쓰는지 모르면 일반 네트워크라고 추측하지 않는다
+        if isTunneled && !isWired(path) && wifi == nil { return .uncertain }
+        return .normal
+    }
+
+    /// 막는 쪽은 바로 적용하고, 푸는 쪽은 evaluate()가 3초 지켜본 뒤 적용한다.
+    private func networkChanged() {
+        if let path = lastPath {
+            switch backupMode(path) {
+            case .limited: backup.setNetwork(.limited)
+            case .uncertain: backup.disconnectDetected()
+            case .metered: backup.setNetwork(.confirming)
+            case .normal, .confirming: backup.normalDetected()
+            }
+        }
+        scheduleEvaluate()
+    }
+
+    private var isTunneled: Bool {
+        ["utun", "ipsec", "ppp"].contains { primaryInterface?.hasPrefix($0) ?? false }
+    }
+
+    /// 확정할 수 없으면 false
+    private func isWired(_ path: NWPath) -> Bool {
+        let physical = path.availableInterfaces.filter { $0.type != .other && $0.type != .loopback }
+        // VPN 아래에서 유선과 Wi-Fi가 같이 잡히면 어느 쪽으로 나가는지 알 수 없다
+        if isTunneled { return !physical.isEmpty && physical.allSatisfy { $0.type == .wiredEthernet } }
+        return physical.first { $0.name == primaryInterface }?.type == .wiredEthernet
+    }
+
+    private var backupConditions: BackupConditions {
+        BackupConditions(onAdapter: powerSource == kIOPMACPowerKey, wired: lastPath.map(isWired) ?? false)
+    }
+
+    // 잠든 사이에는 예약을 시작하지 않고, 차단 중이었다면 계속 차단한다.
+    @objc private func willSleep() {
+        debounce?.cancel()
+        backup.setNetwork(.uncertain)
+    }
+
+    @objc private func didWake() {
+        backup.setNetwork(.confirming)
+        startMonitors()
+        scheduleEvaluate()
     }
 
     // MARK: - Power
@@ -258,7 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateIcon() {
         let symbol: String
-        if networkBlocking { symbol = "water.waves.and.arrow.down" }
+        if backup.status.watchError != nil { symbol = "exclamationmark.triangle" }
+        else if networkBlocking || backup.status.blocking { symbol = "water.waves.and.arrow.down" }
         else if batteryBlocking { symbol = "battery.25percent" }
         else { symbol = "water.waves" }
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "LowTide")
@@ -288,6 +375,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(toggle("배터리일 때 앱 종료", on: batteryEnabled, #selector(toggleBattery)))
         menu.addItem(listMenuItem(.battery))
+        menu.addItem(.separator())
+
+        backup.addMenuItems(to: menu)
         menu.addItem(.separator())
 
         menu.addItem(toggle("로그인 시 실행", on: SMAppService.mainApp.status == .enabled, #selector(toggleLoginItem)))
