@@ -48,7 +48,7 @@ enum NetworkMode {
 
 struct BackupSchedule: Codable, Equatable {
     var enabled = false
-    var intervalHours = 2
+    var intervalMinutes = 120
     var quietEnabled = false
     /// 자정부터의 분. 시작이 종료보다 늦으면 자정을 넘기는 시간대
     var quietStart = 20 * 60
@@ -84,17 +84,23 @@ struct BackupStatus: Equatable {
     var lastStopped: Date?
     var decision: ScheduleDecision = .off
     var startError: String?
+    /// 다음 시작이 실패한 백업의 재시도인지
+    var retrying = false
     var info: TimeMachineInfo?
     var lastAttempt: Date?
 }
 
 extension BackupSchedule {
+    /// 1.1.2까지는 간격을 시간 단위로 저장했다
+    private enum OldKeys: String, CodingKey { case intervalHours }
+
     /// 이전 버전이 저장한 설정에 없는 항목은 기본값으로 둔다
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init()
         enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
-        intervalHours = try values.decodeIfPresent(Int.self, forKey: .intervalHours) ?? intervalHours
+        let oldHours = try decoder.container(keyedBy: OldKeys.self).decodeIfPresent(Int.self, forKey: .intervalHours)
+        intervalMinutes = try values.decodeIfPresent(Int.self, forKey: .intervalMinutes) ?? oldHours.map { $0 * 60 } ?? intervalMinutes
         quietEnabled = try values.decodeIfPresent(Bool.self, forKey: .quietEnabled) ?? quietEnabled
         quietStart = try values.decodeIfPresent(Int.self, forKey: .quietStart) ?? quietStart
         quietEnd = try values.decodeIfPresent(Int.self, forKey: .quietEnd) ?? quietEnd
@@ -116,12 +122,19 @@ extension BackupSchedule {
     }
 
     /// 마지막 성공과 마지막 시도 중 늦은 쪽에서 간격만큼 뒤. 놓친 회차가 여러 번이어도 한 번만 실행된다.
-    func dueDate(now: Date, settleRemaining: TimeInterval, lastSuccess: Date?, lastAttempt: Date?, calendar: Calendar) -> Date {
+    /// retryRemaining: 실패한 백업을 다시 시도하기까지 남은 시간. 다음 간격이 먼저 오면 재시도가 아니라 다음 회차로 본다.
+    func dueDate(now: Date, settleRemaining: TimeInterval, retryRemaining: TimeInterval? = nil, lastSuccess: Date?,
+                 lastAttempt: Date?, calendar: Calendar) -> (date: Date, isRetry: Bool) {
         // 시계가 뒤로 바뀌어 생긴 미래 기록은 무시한다
         let last = [lastSuccess, lastAttempt].compactMap { $0 }.filter { $0 <= now }.max()
-        let due = max(last.map { $0.addingTimeInterval(TimeInterval(intervalHours) * 3600) } ?? now,
-                      now.addingTimeInterval(max(0, settleRemaining)))
-        return quietEnd(after: due, calendar: calendar) ?? due
+        let next = last.map { $0.addingTimeInterval(TimeInterval(intervalMinutes) * 60) } ?? now
+        let retry = retryRemaining.map { now.addingTimeInterval(max(0, $0)) }
+        // 안정화와 제외 시간대까지 반영한 시각이 같으면 재시도가 아니라 다음 회차다
+        let dates = [next, retry ?? next].map { date in
+            let due = max(date, now.addingTimeInterval(max(0, settleRemaining)))
+            return quietEnd(after: due, calendar: calendar) ?? due
+        }
+        return (dates.min()!, dates[1] < dates[0])
     }
 }
 
@@ -134,13 +147,17 @@ final class BackupController {
     static let stopTimeout: TimeInterval = 90
     /// 일반 네트워크 복귀·실행·잠자기 복귀 직후에 밀린 백업이 곧바로 시작되지 않게 두는 여유
     static let settleInterval: TimeInterval = 600
+    /// 예약 백업이 실패한 뒤 한 번 다시 시도하기까지의 시간
+    static let retryInterval: TimeInterval = 900
+    /// 시작하고 이만큼은 실행 중이 아니어도 실패로 보지 않는다
+    static let startGrace: TimeInterval = 60
 
     private let system: BackupSystem
     private let calendar: Calendar
     private let now: () -> Date
     private let uptime: () -> TimeInterval
-    /// 예약이 시작을 시도한 시각을 저장한다. 앱이 다시 실행돼도 연달아 시작하지 않게 한다.
-    private let saveAttempt: (Date) -> Void
+    /// 예약이 시작을 시도한 시각과 그것이 재시도였는지를 저장한다. 앱이 다시 실행돼도 연달아 시작하지 않게 한다.
+    private let saveAttempt: (Date, Bool) -> Void
     private(set) var status = BackupStatus()
 
     var schedule = BackupSchedule()
@@ -154,16 +171,22 @@ final class BackupController {
     private var stopStarted: TimeInterval?
     /// 중지 명령이 접수됐는지. 다른 이유로 끝난 백업을 중지 횟수에 넣지 않기 위해 구분한다
     private var stopAccepted = false
+    /// 마지막 시도가 재시도였는지. 재시도는 한 번만 한다
+    private var retried: Bool
+    /// 마지막 시도가 완료 기록 없이 끝난 것을 처음 확인한 때
+    private var failedSince: TimeInterval?
+    private var attemptedSince: TimeInterval?
 
     /// blocking: 앱이 종료되기 전에 차단 중이었는지. 연결이 끊긴 채 다시 실행돼도 차단을 이어간다.
-    init(system: BackupSystem, lastAttempt: Date?, blocking: Bool = false, calendar: Calendar = .current,
+    init(system: BackupSystem, lastAttempt: Date?, retried: Bool = false, blocking: Bool = false, calendar: Calendar = .current,
          now: @escaping () -> Date = Date.init, uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         saveAttempt: @escaping (Date) -> Void) {
+         saveAttempt: @escaping (Date, Bool) -> Void) {
         self.system = system
         self.calendar = calendar
         self.now = now
         self.uptime = uptime
         self.saveAttempt = saveAttempt
+        self.retried = retried
         status.lastAttempt = lastAttempt
         status.blocking = blocking
     }
@@ -237,6 +260,7 @@ final class BackupController {
         guard schedule.enabled else {
             status.decision = .off
             status.startError = nil
+            status.retrying = false
             return
         }
         // 저데이터 모드에서는 5초마다 호출되고 완료 기록도 바뀔 일이 없으므로 한 번만 읽는다
@@ -246,24 +270,63 @@ final class BackupController {
 
         // 조회하는 동안 바뀌었으면 여기서 그만둔다. 바뀐 상태로 곧 다시 호출된다
         guard canStart() else { return }
+        checkFailure(info)
         let decision = decide(conditions: conditions, info: info)
-        guard decision != .start || canStart() else { return }
+        if decision == .start {
+            // 상태를 조회하는 사이에 백업이 끝나 완료 기록이 생겼을 수 있다
+            let latest = system.info()
+            guard canStart() else { return }
+            status.info = latest
+            if let attempt = status.lastAttempt, let success = latest.lastSuccess, success > attempt { status.startError = nil }
+            checkFailure(latest)
+            let next = dueDate(latest)
+            guard latest == info, next.isDue else {
+                status.decision = .wait(until: next.due)
+                status.retrying = next.isRetry
+                return
+            }
+        }
         status.decision = decision
+        let retry = dueDate(info).isRetry
+        status.retrying = retry
         guard decision == .start else { return }
 
         // 명령보다 먼저 기록해야 중간에 앱이 죽어도 연달아 시작하지 않는다
         let attempt = now()
-        saveAttempt(attempt)
+        saveAttempt(attempt, retry)
+        retried = retry
         status.lastAttempt = attempt
         status.startError = system.startBackup()
-        status.decision = .wait(until: dueDate(info).due)
+        attemptedSince = uptime()
+        failedSince = status.startError != nil && !retried ? uptime() : nil
+        let next = dueDate(info)
+        status.decision = .wait(until: next.due)
+        status.retrying = next.isRetry
     }
 
-    private func dueDate(_ info: TimeMachineInfo) -> (due: Date, isDue: Bool) {
+    /// 예약으로 시작한 백업이 완료 기록 없이 끝났으면 이유와 상관없이 실패로 본다.
+    /// 한 번 실패로 보면 완료 기록이 생기거나 다음 시도를 할 때까지 바꾸지 않는다.
+    private func checkFailure(_ info: TimeMachineInfo) {
+        guard !retried, let attempt = status.lastAttempt, (info.lastSuccess ?? .distantPast) <= attempt else {
+            failedSince = nil
+            return
+        }
+        guard failedSince == nil else { return }
+        // 막는 중이면 watch()가 방금 확인했다
+        switch status.blocking && mode != .confirming ? status.backup : system.backupState() {
+        case .running, .stopping: attemptedSince = nil
+        // 시작한 직후에는 아직 실행 중으로 나오지 않을 수 있다. 실행 중인 것을 봤으면 기다리지 않는다
+        case .idle where uptime() - (attemptedSince ?? -.infinity) >= Self.startGrace: failedSince = uptime()
+        case .idle, .unknown: break
+        }
+    }
+
+    private func dueDate(_ info: TimeMachineInfo) -> (due: Date, isDue: Bool, isRetry: Bool) {
         let now = now(), uptime = uptime()
-        let due = schedule.dueDate(now: now, settleRemaining: Self.settleInterval - (uptime - (settledSince ?? uptime)),
-                                   lastSuccess: info.lastSuccess, lastAttempt: status.lastAttempt, calendar: calendar)
-        return (due, due <= now)
+        let next = schedule.dueDate(now: now, settleRemaining: Self.settleInterval - (uptime - (settledSince ?? uptime)),
+                                    retryRemaining: failedSince.map { Self.retryInterval - (uptime - $0) },
+                                    lastSuccess: info.lastSuccess, lastAttempt: status.lastAttempt, calendar: calendar)
+        return (next.date, next.date <= now, next.isRetry)
     }
 
     private func decide(conditions: BackupConditions, info: TimeMachineInfo) -> ScheduleDecision {

@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 // 1. 제한된 네트워크(저데이터 모드 / 종량제 / 아이폰 핫스팟)가 주 경로면 사용자가 고른 앱 종료
 // 2. 배터리 전원이면 사용자가 고른 앱 종료
 // 어느 규칙에도 안 걸리게 되면 LowTide가 종료했던 앱만 다시 실행한다.
+// 종료를 요청한 앱의 추적과 다시 켜는 순서는 AppGuard가 정한다.
 // Time Machine 백업 제어는 이 규칙들과 별개다 (BackupFeature).
 
 // 본체가 띄우는 별도 동기화 엔진. 본체와 같이 종료만 하고 재실행은 본체에 맡긴다.
@@ -47,7 +48,7 @@ enum Key {
 // 아이폰 개인용 핫스팟은 항상 172.20.10.0/28 대역, 라우터 172.20.10.1
 let iPhoneHotspotRouter = "172.20.10.1"
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSystem {
     private var monitor: NWPathMonitor?
     private var wifiMonitor: NWPathMonitor?
     private var statusItem: NSStatusItem!
@@ -56,7 +57,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var wifiPath: NWPath?
     private var networkBlocking = false
     private var batteryBlocking = false
-    private var networkReason = ""
+    /// 마지막으로 판단한 네트워크와 전원. 실제로 달라졌을 때만 강제 종료를 다시 묻는다
+    private var networkCondition = ""
+    private var lastCondition: String?
+    /// 켠 뒤로 네트워크를 한 번이라도 판단했는지
+    private var networkKnown = false
+    private var appsObservation: NSKeyValueObservation?
+    private var quitTimer: Timer?
+    /// 강제 종료 창에 보여준 목록. 창에서 한 대답은 여기에만 적용한다
+    private var shownStuck: [StuckApp] = []
     private let defaults = UserDefaults.standard
     private let store = SCDynamicStoreCreate(nil, "LowTide" as CFString, nil, nil)
     private lazy var backup = BackupFeature(
@@ -64,6 +73,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         log: { [unowned self] in self.log($0) },
         changed: { [unowned self] in self.updateIcon() },
         networkRuleChanged: { [unowned self] in self.networkChanged() })
+    private lazy var apps = AppGuard(
+        system: self, relaunchIDs: Set(defaults.stringArray(forKey: Key.killedByUs) ?? []), helpers: helperIDs,
+        saveRelaunch: { [defaults] in defaults.set(Array($0), forKey: Key.killedByUs) })
+    private lazy var quitWindow = QuitWindow(
+        forceQuit: { [unowned self] ids in
+            self.apps.forceQuit(self.shownStuck.filter { ids.contains($0.id) })
+            self.refreshApps()
+        },
+        dismiss: { [unowned self] in
+            self.log("force quit window closed")
+            self.apps.dismiss(self.shownStuck)
+            self.refreshApps()
+        })
 
     private var enabled: Bool {
         get { defaults.object(forKey: Key.enabled) as? Bool ?? true }
@@ -87,22 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setIDs(_ ids: [String], _ list: AppList) {
         defaults.set(ids, forKey: list.rawValue)
     }
-    private var killedByUs: Set<String> {
-        get { Set(defaults.stringArray(forKey: Key.killedByUs) ?? []) }
-        set { defaults.set(Array(newValue), forKey: Key.killedByUs) }
-    }
-
     /// 지금 종료 상태여야 하는 앱
     private var blockedIDs: Set<String> {
         var result = Set<String>()
         if networkBlocking { result.formUnion(ids(.network)) }
         if batteryBlocking { result.formUnion(ids(.battery)) }
         return result
-    }
-
-    /// 지금 종료 상태여야 하는 헬퍼 (재실행 추적 안 함)
-    private var blockedHelperIDs: Set<String> {
-        Set(blockedIDs.flatMap { helperIDs[$0] ?? [] })
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -113,9 +125,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateIcon()
 
         // 차단 중에 앱이 (로그인 항목 등으로) 다시 뜨면 바로 종료
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(appLaunched(_:)),
-            name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        // didLaunch·didTerminate 알림은 Google Drive 같은 메뉴 막대 앱에는 오지 않아서 실행 목록을 직접 본다
+        appsObservation = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            // 막 켜진 앱은 조회에서 잠깐 빠질 때가 있어서 조금 뒤에 다시 본다
+            for delay in [0, 1, 3] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) {
+                    self?.updateApps()
+                }
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake),
             name: NSWorkspace.didWakeNotification, object: nil)
@@ -180,30 +198,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func evaluate() {
         // 연결 끊김 상태에서는 네트워크 판단 보류 (끊겼다 같은 제한 네트워크로 재접속하는 경우 대비)
         if let path = lastPath, path.status == .satisfied {
-            let limit = limitReason(path)
-            networkReason = limit ?? ""
-            networkBlocking = enabled && limit != nil
+            networkKnown = true
+            networkBlocking = enabled && limitReason(path) != nil
+            networkCondition = "\(path.isConstrained) \(path.isExpensive) \(primaryInterface ?? "-") \(router ?? "-")"
         }
         if let path = lastPath { backup.setNetwork(backupMode(path)) }
         batteryBlocking = batteryEnabled && onBattery
 
-        let blocked = blockedIDs
-        for id in blocked where isRunning(id) {
-            log("quitting \(displayName(id)) (network=\(networkBlocking) battery=\(batteryBlocking))")
-            quit(id)
-            killedByUs.insert(id)
-        }
-        for id in blockedHelperIDs where isRunning(id) {
-            log("quitting helper \(id)")
-            quit(id)
-        }
-        let toLaunch = killedByUs.subtracting(blocked)
-        for id in toLaunch {
-            log("relaunching \(displayName(id))")
-            launch(id)
-        }
-        killedByUs.subtract(toLaunch)
+        let condition = "\(networkCondition) \(powerSource)"
+        let changed = lastCondition != nil && condition != lastCondition
+        lastCondition = condition
+        apps.apply(blocked: blockedIDs, conditionsChanged: changed, held: networkKnown || !enabled ? [] : Set(ids(.network)))
+        refreshApps()
         updateIcon()
+    }
+
+    private func updateApps() {
+        apps.update()
+        refreshApps()
+    }
+
+    /// 꺼지기를 기다리는 앱이 있는 동안만 1초마다 확인하고, 강제 종료 창을 맞춘다
+    private func refreshApps() {
+        shownStuck = apps.stuck
+        quitWindow.update(shownStuck.map { app in
+            let note = app.forced ? " — 강제 종료하는 중" : app.willRelaunch ? " — 종료되면 다시 켭니다" : ""
+            return QuitWindow.Item(id: app.id, title: displayName(app.id) + note)
+        })
+        guard apps.isWaiting != (quitTimer != nil) else { return }
+        quitTimer?.invalidate()
+        quitTimer = nil
+        if apps.isWaiting {
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                self?.updateApps()
+            }
+            timer.tolerance = 0.2
+            RunLoop.main.add(timer, forMode: .common)
+            quitTimer = timer
+        }
     }
 
     // MARK: - Network
@@ -305,41 +337,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
 
-    private func quit(_ id: String) {
-        running(id).forEach { $0.terminate() }
-        // 업로드 대기 확인창 등으로 안 꺼지면 강제 종료
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self else { return }
-            let remaining = self.running(id)
-            if !remaining.isEmpty {
-                self.log("\(self.displayName(id)) still running → force terminate")
-                remaining.forEach { $0.forceTerminate() }
-            }
-        }
+    // MARK: AppSystem
+
+    func processes(_ id: String) -> Set<AppProcess> {
+        Set(running(id).compactMap { app in
+            Self.startTime(app.processIdentifier).map { AppProcess(pid: app.processIdentifier, started: $0) }
+        })
     }
 
-    private func launch(_ id: String) {
+    /// 프로세스가 없거나 이미 끝났으면 nil
+    private static func startTime(_ pid: pid_t) -> TimeInterval? {
+        guard pid > 0 else { return nil }
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, Int32(info.kp_proc.p_stat) != SZOMB else { return nil }
+        let time = info.kp_proc.p_un.__p_starttime
+        return TimeInterval(time.tv_sec) + TimeInterval(time.tv_usec) / 1_000_000
+    }
+
+    func isAlive(_ process: AppProcess) -> Bool {
+        if let started = Self.startTime(process.pid) { return started == process.started }
+        // 프로세스가 끝났어도 앱 목록에서 빠지기 전이면 다시 켤 수 없으므로 아직 끝나지 않은 것으로 본다
+        return NSRunningApplication(processIdentifier: process.pid)?.isTerminated == false
+    }
+
+    private func app(_ process: AppProcess) -> NSRunningApplication? {
+        // 앱 객체를 먼저 얻고 시작 시각을 확인해야 그 사이에 PID가 다시 쓰여도 다른 앱을 고르지 않는다
+        let app = NSRunningApplication(processIdentifier: process.pid)
+        return Self.startTime(process.pid) == process.started ? app : nil
+    }
+
+    func isInstalled(_ id: String) -> Bool { appURL(id) != nil }
+
+    func isReady(_ process: AppProcess) -> Bool { app(process)?.isFinishedLaunching == true }
+
+    func terminate(_ id: String, _ process: AppProcess) {
+        log("quitting \(displayName(id)) \(process.pid) (network=\(networkBlocking) battery=\(batteryBlocking))")
+        app(process)?.terminate()
+    }
+
+    func forceTerminate(_ id: String, _ process: AppProcess) -> Bool {
+        log("force quitting \(displayName(id)) \(process.pid)")
+        return app(process)?.forceTerminate() == true
+    }
+
+    func launch(_ id: String, done: @escaping (Bool) -> Void) {
         guard let url = appURL(id) else {
             log("\(id) not installed")
+            done(true) // 다시 시도해도 같다
             return
         }
+        log("launching \(displayName(id))")
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, error in
-            if let error { self?.log("\(id) launch failed: \(error.localizedDescription)") }
-        }
-    }
-
-    @objc private func appLaunched(_ note: Notification) {
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let id = app.bundleIdentifier else { return }
-        if blockedIDs.contains(id) {
-            log("\(displayName(id)) launched while blocked → quitting")
-            quit(id)
-            killedByUs.insert(id)
-        } else if blockedHelperIDs.contains(id) {
-            log("helper \(id) launched while blocked → quitting")
-            quit(id)
+            DispatchQueue.main.async {
+                if let error { self?.log("\(id) launch failed: \(error.localizedDescription)") }
+                done(error == nil)
+                self?.updateApps()
+            }
         }
     }
 
@@ -366,8 +422,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(toggle("제한 네트워크에서 앱 종료", on: enabled, #selector(toggleEnabled)))
-        menu.addItem(toggle("종량제 네트워크에서도 앱 종료", on: includeExpensive, #selector(toggleExpensive)))
-        menu.addItem(toggle("아이폰 핫스팟에서도 앱 종료", on: detectHotspot, #selector(toggleHotspot)))
+        menu.addItem(toggle("종량제 네트워크에서도 앱 종료", on: includeExpensive, available: enabled, #selector(toggleExpensive)))
+        menu.addItem(toggle("아이폰 핫스팟에서도 앱 종료", on: detectHotspot, available: enabled, #selector(toggleHotspot)))
         menu.addItem(listMenuItem(.network))
         if installedIDs(.network).contains(where: isRunning) {
             menu.addItem(action("지금 종료", #selector(manualQuitNetwork)))
@@ -417,7 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func appStatus(_ id: String) -> String {
         let state = isRunning(id) ? "실행 중" : "종료됨"
-        let mark = killedByUs.contains(id) ? " (LowTide가 종료)" : ""
+        let mark = apps.relaunchIDs.contains(id) ? " (LowTide가 종료)" : ""
         return "\(displayName(id)): \(state)\(mark)"
     }
 
@@ -446,8 +502,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    private func toggle(_ title: String, on: Bool, _ sel: Selector) -> NSMenuItem {
-        let item = action(title, sel)
+    /// available이 false면 선택한 값은 보여주되 흐리게 하고 누를 수 없게 한다
+    private func toggle(_ title: String, on: Bool, available: Bool = true, _ sel: Selector) -> NSMenuItem {
+        let item = available ? action(title, sel) : disabled(title)
         item.state = on ? .on : .off
         return item
     }
@@ -502,23 +559,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func manualQuitNetwork() {
-        // 수동 종료는 자동 재실행 대상 아님
-        let targets = ids(.network)
-        killedByUs.subtract(targets)
-        let helpers = targets.flatMap { helperIDs[$0] ?? [] }
-        (targets + helpers).filter(isRunning).forEach(quit)
+        apps.quitManually(ids(.network))
+        refreshApps()
     }
 
     @objc private func manualLaunchNetwork() {
         // 제한 네트워크 중 수동 실행이면 네트워크 규칙을 끄고 실행 (안 그러면 바로 다시 죽음)
         if networkBlocking { enabled = false; networkBlocking = false }
         let targets = installedIDs(.network)
-        killedByUs.subtract(targets)
         // OneDrive 두 판이 다 깔려 있어도 하나만 실행
-        var launched = Set<String>()
-        for id in targets where launched.insert(displayName(id)).inserted {
-            launch(id)
-        }
+        var names = Set<String>()
+        apps.launchManually(ids(.network), launching: targets.filter { names.insert(displayName($0)).inserted }, blocked: blockedIDs)
+        refreshApps()
         updateIcon()
     }
 

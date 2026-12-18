@@ -7,6 +7,7 @@ final class BackupFeature: NSObject {
         static let stopWhenLimited = "backupStopWhenLimited"
         static let schedule = "backupSchedule"
         static let lastAttempt = "backupLastAttempt"
+        static let retried = "backupLastAttemptWasRetry"
         static let blocking = "backupBlocking"
     }
 
@@ -56,8 +57,9 @@ final class BackupFeature: NSObject {
         self.networkRuleChanged = networkRuleChanged
         let defaults = defaults
         controller = BackupController(system: LiveBackupSystem(), lastAttempt: defaults.object(forKey: Key.lastAttempt) as? Date,
-                                      blocking: defaults.bool(forKey: Key.blocking)) {
+                                      retried: defaults.bool(forKey: Key.retried), blocking: defaults.bool(forKey: Key.blocking)) {
             defaults.set($0, forKey: Key.lastAttempt)
+            defaults.set($1, forKey: Key.retried)
             defaults.synchronize()
         }
         super.init()
@@ -185,7 +187,7 @@ final class BackupFeature: NSObject {
         switch status.decision {
         case .off: return "확인 중…"
         case .start: return "시작하는 중"
-        case .wait(let date): return "다음 백업: \(Self.format(date)) 이후"
+        case .wait(let date): return "\(status.retrying ? "다시 시도" : "다음 백업"): \(Self.format(date)) 이후"
         case .blocked(let reason): return "보류: \(reason)"
         }
     }
@@ -203,9 +205,9 @@ final class BackupFeature: NSObject {
         let menu = NSMenu()
         let current = schedule
 
-        let interval = NSMenuItem(title: "간격: \(current.intervalHours)시간", action: nil, keyEquivalent: "")
-        interval.submenu = choices(Array(Set([1, 2, 3, 4, 6, 12, 24, current.intervalHours])).sorted(),
-                                   selected: current.intervalHours, #selector(setInterval(_:))) { "\($0)시간" }
+        let interval = NSMenuItem(title: "간격: \(Self.interval(current.intervalMinutes))", action: nil, keyEquivalent: "")
+        interval.submenu = choices(Set([30, 45] + [1, 2, 3, 4, 6, 12, 24].map { $0 * 60 } + [current.intervalMinutes]).sorted(),
+                                   selected: current.intervalMinutes, #selector(setInterval(_:)), Self.interval)
         menu.addItem(interval)
 
         menu.addItem(item("제외 시간대 사용", #selector(toggleQuiet), on: current.quietEnabled))
@@ -253,6 +255,10 @@ final class BackupFeature: NSObject {
         Array(Set(stride(from: 0, to: 24 * 60, by: 30)).union([current])).sorted()
     }
 
+    private static func interval(_ minutes: Int) -> String {
+        [(minutes / 60, "시간"), (minutes % 60, "분")].filter { $0.0 > 0 }.map { "\($0.0)\($0.1)" }.joined(separator: " ")
+    }
+
     private static func clock(_ minutes: Int) -> String {
         String(format: "%02d:%02d", minutes / 60, minutes % 60)
     }
@@ -285,7 +291,7 @@ final class BackupFeature: NSObject {
     @objc private func toggleBattery() { update { $0.allowBattery.toggle() } }
     @objc private func toggleWired() { update { $0.wiredOnly.toggle() } }
     @objc private func toggleMetered() { update { $0.allowMetered.toggle() } }
-    @objc private func setInterval(_ sender: NSMenuItem) { update { $0.intervalHours = sender.tag } }
+    @objc private func setInterval(_ sender: NSMenuItem) { update { $0.intervalMinutes = sender.tag } }
     @objc private func setQuietStart(_ sender: NSMenuItem) { update { $0.quietStart = sender.tag } }
     @objc private func setQuietEnd(_ sender: NSMenuItem) { update { $0.quietEnd = sender.tag } }
 
@@ -298,19 +304,20 @@ final class BackupFeature: NSObject {
 
     private func applyImport(_ settings: [String: Any]?) {
         let alert = NSAlert()
-        if let settings,
-           let imported = LiveBackupSystem.importEditorSchedule(settings, into: schedule) {
+        switch settings.map({ LiveBackupSystem.importEditorSchedule($0, into: schedule) })
+            ?? .failure(.init("TimeMachineEditor에서 설정을 읽지 못했습니다.")) {
+        case .success(let imported):
             update { $0 = imported }
             alert.messageText = "TimeMachineEditor 설정을 가져왔습니다"
             alert.informativeText = """
-            간격 \(imported.intervalHours)시간
+            간격 \(Self.interval(imported.intervalMinutes))
             제외 시간대 \(imported.quietEnabled ? "\(Self.clock(imported.quietStart))~\(Self.clock(imported.quietEnd))" : "없음")
             배터리 사용 중 \(imported.allowBattery ? "실행" : "실행 안 함")
             \(imported.wiredOnly ? "유선 연결일 때만 실행" : "연결 종류 제한 없음")
             """
-        } else {
+        case .failure(let error):
             alert.messageText = "가져올 수 없는 설정입니다"
-            alert.informativeText = "시간 또는 일 간격 예약만 가져올 수 있고, 읽지 못한 조건이 있으면 아무것도 바꾸지 않습니다."
+            alert.informativeText = "\(error.reason)\nLowTide 설정은 바꾸지 않았습니다."
         }
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()

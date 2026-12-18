@@ -106,28 +106,47 @@ final class LiveBackupSystem: BackupSystem {
                                lastSuccess: destinations.flatMap { $0["SnapshotDates"] as? [Date] ?? [] }.filter { $0 <= now }.max())
     }
 
-    /// TimeMachineEditor의 예약 조건을 옮긴다. 간격 방식이 아니거나 읽지 못한 조건이 있으면 nil. enabled는 바꾸지 않는다.
-    static func importEditorSchedule(_ settings: [String: Any], into schedule: BackupSchedule) -> BackupSchedule? {
-        guard settings["BackupsMode"] as? String == "Interval",
-              let interval = settings["Interval"] as? [String: Any], interval.count == 1,
-              let hours = interval["Hours"] as? Int ?? (interval["Days"] as? Int).map({ min($0, 365) * 24 }), hours > 0,
-              let allowBattery = settings["AllowBattery"] as? Bool,
-              let wiredOnly = settings["DontRunWhenNotNetworkWired"] as? Bool,
-              let quietEnabled = settings["Suspend"] as? Bool else { return nil }
-        var result = schedule
-        result.intervalHours = hours
-        result.allowBattery = allowBattery
-        result.wiredOnly = wiredOnly
-        result.quietEnabled = quietEnabled
-        if quietEnabled {
-            guard let quiet = settings["SuspendSettings"] as? [String: Int],
-                  let startHour = quiet["StartHour"], let startMinute = quiet["StartMinute"],
-                  let endHour = quiet["EndHour"], let endMinute = quiet["EndMinute"],
-                  [startHour, endHour].allSatisfy((0..<24).contains),
-                  [startMinute, endMinute].allSatisfy((0..<60).contains) else { return nil }
-            result.quietStart = startHour * 60 + startMinute
-            result.quietEnd = endHour * 60 + endMinute
+    /// 가져올 수 없는 이유. 사용자에게 그대로 보여준다
+    struct ImportError: Error, Equatable {
+        var reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    /// TimeMachineEditor의 예약 조건을 옮긴다. 지원하지 않거나 읽지 못한 조건이 하나라도 있으면 실패한다. enabled는 바꾸지 않는다.
+    static func importEditorSchedule(_ settings: [String: Any], into schedule: BackupSchedule) -> Result<BackupSchedule, ImportError> {
+        Result { () throws(ImportError) in
+            func value<T>(_ key: String, _ name: String) throws(ImportError) -> T {
+                guard let value = settings[key] as? T else { throw ImportError("\(name) 설정을 읽을 수 없습니다.") }
+                return value
+            }
+            let mode: String = try value("BackupsMode", "백업 방식")
+            guard mode == "Interval" else { throw ImportError("일정한 간격(Interval) 방식만 가져올 수 있습니다. 지금은 \(mode) 방식입니다.") }
+
+            let interval: [String: Any] = try value("Interval", "간격")
+            let units = ["Minutes": 1, "Hours": 60, "Days": 24 * 60]
+            guard interval.count == 1, let (unit, raw) = interval.first, let count = raw as? Int, count > 0 else {
+                throw ImportError("간격 설정을 읽을 수 없습니다.")
+            }
+            guard let minutes = units[unit] else { throw ImportError("간격의 단위(\(unit))를 지원하지 않습니다.") }
+            guard count <= 365 * 24 * 60 / minutes else { throw ImportError("간격이 1년보다 깁니다.") }
+
+            var result = schedule
+            result.intervalMinutes = count * minutes
+            result.allowBattery = try value("AllowBattery", "배터리")
+            result.wiredOnly = try value("DontRunWhenNotNetworkWired", "유선 연결")
+            result.quietEnabled = try value("Suspend", "제외 시간대")
+            if result.quietEnabled {
+                let quiet: [String: Int] = try value("SuspendSettings", "제외 시간대")
+                guard let startHour = quiet["StartHour"], let startMinute = quiet["StartMinute"],
+                      let endHour = quiet["EndHour"], let endMinute = quiet["EndMinute"],
+                      [startHour, endHour].allSatisfy((0..<24).contains),
+                      [startMinute, endMinute].allSatisfy((0..<60).contains) else {
+                    throw ImportError("제외 시간대 설정을 읽을 수 없습니다.")
+                }
+                result.quietStart = startHour * 60 + startMinute
+                result.quietEnd = endHour * 60 + endMinute
+            }
+            return result
         }
-        return result
     }
 }

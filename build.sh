@@ -2,7 +2,7 @@
 # 사용법:
 #   ./build.sh            → build/LowTide.app (ad-hoc 서명, 로컬 테스트용)
 #   ./build.sh install    → 위 빌드를 /Applications 에 설치하고 실행
-#   ./build.sh test       → 백업 판단 로직 테스트 (실제 tmutil은 실행하지 않음)
+#   ./build.sh test       → 앱 종료와 백업 판단 로직 테스트 (실제 앱과 tmutil은 건드리지 않음)
 #   ./build.sh release    → Developer ID 서명 + 공증 + staple → dist/LowTide-<버전>-arm64.zip
 #
 # release 환경변수:
@@ -23,7 +23,7 @@ APP="$STAGE/LowTide.app"
 
 if [[ "$MODE" == "test" ]]; then
   swiftc -swift-version 5 -target arm64-apple-macos13.0 \
-    Tests/main.swift Sources/BackupGuard.swift Sources/BackupSystem.swift -o "$STAGE/tests"
+    Tests/main.swift Sources/AppGuard.swift Sources/BackupGuard.swift Sources/BackupSystem.swift -o "$STAGE/tests"
   "$STAGE/tests"
   exit 0
 fi

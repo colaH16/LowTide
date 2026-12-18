@@ -33,7 +33,9 @@ LowTide에서 일하는 에이전트를 위한 짧은 안내다. 앱 소개와 �
 
 | 파일 | 역할 |
 |---|---|
-| `Sources/main.swift` | 네트워크·전원 감지, 앱 종료 규칙, 메뉴 |
+| `Sources/main.swift` | 네트워크·전원 감지, 실제 앱 종료와 실행, 메뉴 |
+| `Sources/AppGuard.swift` | 앱 종료와 다시 켜기 판단. 시스템을 직접 부르지 않는다 |
+| `Sources/QuitWindow.swift` | 강제 종료할지 묻는 창 |
 | `Sources/BackupGuard.swift` | 백업 판단. 시스템을 직접 부르지 않는다 |
 | `Sources/BackupSystem.swift` | `tmutil` 등 명령 실행과 출력 해석 |
 | `Sources/BackupFeature.swift` | 백업 설정 저장, 주기 확인, 메뉴 |
@@ -41,7 +43,7 @@ LowTide에서 일하는 에이전트를 위한 짧은 안내다. 앱 소개와 �
 
 ```bash
 ./build.sh         # build/LowTide.app
-./build.sh test    # 실제 백업은 건드리지 않는다
+./build.sh test    # 실제 앱과 백업은 건드리지 않는다
 ```
 
 - Xcode 없이 Command Line Tools로 빌드한다. 외부 라이브러리를 쓰지 않는다.
