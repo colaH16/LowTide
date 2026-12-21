@@ -81,6 +81,7 @@ final class AppGuard {
     /// 네트워크를 아직 판단하지 못해 다시 켜기를 미루는 앱. 처음 판단하기 전에는 nil이고 모두 미룬다.
     /// LowTide를 켠 직후 제한 네트워크에서 앱을 되살리지 않게 한다
     private var held: Set<String>?
+    private(set) var waitingForNetwork = true
 
     init(system: AppSystem, relaunchIDs: Set<String>, helpers: [String: [String]] = [:],
          uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -112,12 +113,21 @@ final class AppGuard {
 
     // MARK: - 일어난 일
 
-    /// 막아야 하는 앱이 정해졌을 때. conditionsChanged: 네트워크나 전원이 실제로 달라졌는지
-    func apply(blocked new: Set<String>, conditionsChanged: Bool, held: Set<String> = []) {
+    /// 경로 변경 직후부터 다음 판정까지, 타이머나 앱 종료 알림으로도 자동 복원하지 않는다.
+    func networkChanging(targets: Set<String>) {
+        waitingForNetwork = true
+        if held != nil { held = targets }
+    }
+
+    /// 전원만 재평가해도 다음 네트워크 판정을 앞당기지 않는다.
+    func apply(blocked new: Set<String>, conditionsChanged: Bool,
+               networkTargets: Set<String> = [], networkConfirmed: Bool = false) {
+        let previouslyBlocked = blocked
         blocked = new
-        self.held = held
+        if networkConfirmed { waitingForNetwork = false }
+        held = waitingForNetwork ? networkTargets : []
         removeFinished()
-        if conditionsChanged { askAgain() }
+        if conditionsChanged { askAgain(previouslyBlocked: previouslyBlocked) }
         update()
     }
 
@@ -225,12 +235,15 @@ final class AppGuard {
         }
     }
 
-    /// 조건이 바뀌었으면 아직 켜져 있는 앱에 종료를 다시 요청한다. 닫은 창은 다시 10초 뒤에 묻는다
-    private func askAgain() {
+    /// 이미 종료를 기다리는 앱은 다른 사유가 겹쳐도 한 번만 요청한다.
+    /// 닫은 창은 실제 조건이 바뀌면 새로 요청하고 10초 뒤 다시 묻는다.
+    private func askAgain(previouslyBlocked: Set<String>) {
         for (id, current) in requests where blocked.contains(id) {
             for (process, request) in current {
                 if request.dismissed { requests[id]![process] = Request(created: uptime(), isMain: request.isMain, manual: request.manual) }
-                else if request.sent != nil && !request.forced { system.terminate(id, process) }
+                else if !previouslyBlocked.contains(id), request.sent != nil, !request.forced {
+                    system.terminate(id, process)
+                }
             }
         }
     }

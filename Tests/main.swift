@@ -142,14 +142,14 @@ do { // 실제로 LowTide가 중지한 경우만 셈
     rig.system.state = .stopping; rig.tick(t + 10); rig.system.state = .idle; rig.tick(t + 15)
     expect(rig.controller.status.stoppedCount == 0 && rig.system.stops == 1, "다른 프로그램이 중지한 백업은 세지 않음")
 }
-do { // 재실행, 종량제, 시계 변경, 확인 도중 변경
+do { // 재실행, macOS 비용 분류, 시계 변경, 확인 도중 변경
     let t = at(18, 13)
     let again = Rig(blocking: true); again.system.state = .running; again.tick(t)
     expect(again.system.stops == 0, "재실행 직후 네트워크를 확인하기 전에는 중지하지 않음")
     again.network(.uncertain, t); again.tick(t)
     expect(again.system.stops == 1, "차단 중 재실행되면 연결이 끊겨 있어도 차단을 이어감")
     let metered = Rig(); metered.system.state = .running; metered.network(.metered, t); metered.tick(t)
-    expect(metered.system.stops == 0, "종량제만으로는 중지하지 않음")
+    expect(metered.system.stops == 0, "macOS 비용 분류만으로는 중지하지 않음")
     let clock = Rig(); clock.system.state = .running; clock.system.afterStop = .running
     clock.network(.limited, t, uptime: 100); clock.tick(t, uptime: 100); clock.tick(t - 3600, uptime: 110)
     expect(clock.system.stops == 2, "시계가 뒤로 가도 10초 뒤 재시도")
@@ -299,7 +299,7 @@ do { // 재시도의 조건과 취소
     battery.tick(at(18, 12, 21)); expect(battery.system.starts == 2, "조건이 맞으면 재시도")
     let metered = Rig(schedule: on()); metered.network(.normal, at(18, 9)); metered.tick(at(18, 12)); metered.tick(at(18, 12, 1))
     metered.network(.metered, at(18, 12, 5)); metered.tick(at(18, 12, 30))
-    expect(metered.system.starts == 1, "재시도도 종량제·핫스팟 조건을 지킴")
+    expect(metered.system.starts == 1, "재시도도 셀룰러 및 개인용 핫스팟 등 조건을 지킴")
     let limited = Rig(schedule: on()); limited.network(.normal, at(18, 9)); limited.tick(at(18, 12)); limited.system.state = .running
     limited.network(.limited, at(18, 12, 1)); limited.tick(at(18, 12, 1)); limited.system.state = .idle; limited.tick(at(18, 12, 2)); limited.tick(at(18, 12, 30))
     expect(limited.system.stops == 1 && limited.system.starts == 1, "LowTide가 중지한 백업도 저데이터 모드에서는 재시도하지 않음")
@@ -311,7 +311,7 @@ do { // 재시도의 조건과 취소
     restart.tick(at(18, 12, 5)); restart.tick(at(18, 12, 19)); expect(restart.system.starts == 0, "다시 실행하면 15분을 새로 셈")
     restart.tick(at(18, 12, 20)); expect(restart.system.starts == 1, "다시 실행해도 남은 재시도는 함")
 }
-do { // 저데이터·끊김·종량제에서는 시작하지 않고, 복귀 직후에도 바로 시작하지 않음
+do { // 저데이터·끊김·macOS 비용 분류에서는 시작하지 않고, 복귀 직후에도 바로 시작하지 않음
     let rig = Rig(schedule: on()); rig.system.tm.lastSuccess = at(14, 20)
     rig.tick(at(18, 10))
     expect(rig.system.starts == 0, "네트워크 확정 전 시작 금지")
@@ -323,9 +323,9 @@ do { // 저데이터·끊김·종량제에서는 시작하지 않고, 복귀 직
     rig.tick(at(18, 13, 9)); rig.network(.uncertain, at(18, 13, 9)); rig.network(.normal, at(18, 13, 9)); rig.tick(at(18, 13, 11))
     expect(rig.system.starts == 0, "잠자기·끊김에서 복귀하면 다시 10분 대기")
     rig.network(.metered, at(18, 13, 12)); rig.tick(at(18, 14))
-    expect(rig.system.starts == 0, "종량제·핫스팟에서는 시작 금지")
+    expect(rig.system.starts == 0, "셀룰러 및 개인용 핫스팟 등에서는 시작 금지")
     rig.network(.normal, at(18, 14)); rig.tick(at(18, 14)); rig.network(.normal, at(18, 14, 5)); rig.tick(at(18, 14, 9))
-    expect(rig.system.starts == 0, "종량제에서 복귀해도 10분 대기")
+    expect(rig.system.starts == 0, "macOS 비용 분류에서 복귀해도 10분 대기")
     rig.tick(at(18, 14, 10)); rig.tick(at(18, 14, 11))
     expect(rig.system.starts == 1, "며칠 밀렸어도 한 번만 시작")
 }
@@ -385,12 +385,12 @@ do { // 시작 실패 표시
     expect(rig.controller.status.startError == "디스크 없음" && rig.system.starts == 1, "실패 이유를 남기고 연달아 재시도하지 않음")
 }
 
-do { // 종량제·핫스팟 허용
+do { // 셀룰러 및 개인용 핫스팟 등 허용
     let rig = Rig(schedule: on { $0.allowMetered = true })
     rig.network(.metered, at(18, 9)); rig.tick(at(18, 9, 9))
     expect(rig.system.starts == 0, "허용해도 연결 직후 10분은 대기")
     rig.network(.metered, at(18, 9, 9)); rig.tick(at(18, 9, 10))
-    expect(rig.system.starts == 1, "허용하면 종량제·핫스팟에서 시작")
+    expect(rig.system.starts == 1, "허용하면 셀룰러 및 개인용 핫스팟 등에서 시작")
     rig.network(.limited, at(18, 12)); rig.tick(at(18, 13))
     expect(rig.system.starts == 1, "허용해도 저데이터 모드에서는 시작 금지")
     rig.network(.normal, at(18, 14)); rig.network(.metered, at(18, 14, 9)); rig.tick(at(18, 14, 11))
@@ -622,10 +622,10 @@ do { // 실행 결과를 기다리는 사이와 재시도를 기다리는 사이
 }
 do { // 켠 직후 네트워크를 판단하기 전
     let rig = AppRig(relaunch: ["a"]); rig.wait(0); rig.wait(1); expect(rig.system.launched.isEmpty, "판단하기 전에는 켜지 않음")
-    rig.apps.apply(blocked: [], conditionsChanged: false, held: ["a"]); expect(rig.system.launched.isEmpty && rig.saved() == ["a"], "연결이 없어도 기다림")
+    rig.apps.apply(blocked: [], conditionsChanged: false, networkTargets: ["a"]); expect(rig.system.launched.isEmpty && rig.saved() == ["a"], "연결이 없어도 기다림")
     rig.block(["a"]); expect(rig.system.launched.isEmpty, "제한 네트워크면 그대로"); rig.block([]); expect(rig.system.launched == ["a"], "풀리면 켬")
-    let battery = AppRig(["b"], relaunch: ["a"]); battery.apps.apply(blocked: ["b"], conditionsChanged: false, held: ["a"])
-    battery.apps.apply(blocked: [], conditionsChanged: true, held: ["a"]); expect(battery.system.launched == ["b"], "네트워크와 상관없는 앱은 켬")
+    let battery = AppRig(["b"], relaunch: ["a"]); battery.apps.apply(blocked: ["b"], conditionsChanged: false, networkTargets: ["a"])
+    battery.apps.apply(blocked: [], conditionsChanged: true, networkTargets: ["a"]); expect(battery.system.launched == ["b"], "네트워크와 상관없는 앱은 켬")
 }
 do { // 종료를 요청하기 전에 풀림
     let rig = AppRig(["a"]); rig.system.ready = false; rig.block(["a"]); rig.wait(1); rig.block([]); rig.system.ready = true; rig.wait(10)
@@ -687,6 +687,294 @@ for broken in [[:], ["Minutes": 0], ["Hours": 1, "Minutes": 30]] as [[String: In
 expect(failure(importing("BackupsMode", "CalendarIntervals")).contains("CalendarIntervals"), "달력 방식은 가져오지 않음")
 for (key, name) in ["AllowBattery": "배터리", "DontRunWhenNotNetworkWired": "유선", "Suspend": "제외", "SuspendSettings": "제외"] {
     expect(failure(importing(key, nil)).contains(name), "\(key)를 못 읽으면 가져오지 않고 이유를 알림")
+}
+
+// MARK: 네트워크에 따른 앱 종료 (AC-001, AC-002, AC-007, AC-018, AC-052~054)
+
+do {
+    let suite = "LowTideTests.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let rule = NetworkAppRule(defaults: prefs)
+    expect(rule.enabled && rule.includeConstrained && rule.includeExpensive && rule.detectHotspot, "신규 설치 기본값")
+
+    // 1.3.0에서 전체 스위치와 비용 분류를 끈 상태로 업데이트했다.
+    prefs.set(false, forKey: "enabled")
+    prefs.set(false, forKey: "includeExpensive")
+    prefs.set(true, forKey: "detectHotspot")
+    prefs.set(false, forKey: "backupStopWhenLimited")
+    expect(!rule.enabled && rule.includeConstrained && !rule.includeExpensive && rule.detectHotspot, "기존 설정 보존")
+    rule.includeConstrained = false
+    rule.enabled = true
+    let reopened = NetworkAppRule(defaults: UserDefaults(suiteName: suite)!)
+    expect(!reopened.includeConstrained && !reopened.includeExpensive && reopened.detectHotspot, "저장된 꺼짐 유지")
+
+    // 전체 스위치 2개 상태 × 선택 8가지 × 실제 연결 속성 8가지
+    for master in [false, true] {
+        for selected in 0..<8 {
+            rule.enabled = master
+            rule.includeConstrained = selected & 1 != 0
+            rule.includeExpensive = selected & 2 != 0
+            rule.detectHotspot = selected & 4 != 0
+            expect(rule.hasActiveConditions == (master && selected != 0), "차단 조건이 없으면 네트워크 확인을 기다리지 않음")
+            for actual in 0..<8 {
+                let result = rule.matches(constrained: actual & 1 != 0, expensive: actual & 2 != 0, hotspot: actual & 4 != 0)
+                expect(result == (master && selected & actual != 0), "조건 조합 \(master) / \(selected) / \(actual)")
+            }
+        }
+    }
+    rule.includeConstrained = false
+    rule.detectHotspot = false
+    rule.enabled = false
+    let rig = AppRig(["a"])
+    for enabled in [false, true, true] {
+        rule.enabled = enabled
+        let match = rule.matches(constrained: false, expensive: true, hotspot: true)
+        rig.block(match ? ["a"] : [], changed: false)
+        expect(rig.system.terminated == (enabled ? ["a"] : []), "겹치는 조건에서 활성화 시 한 번만 종료")
+    }
+    expect(rule.includeExpensive && !rule.includeConstrained && !rule.detectHotspot, "하위 선택 보존")
+    expect(prefs.object(forKey: "backupStopWhenLimited") as? Bool == false, "앱 메뉴는 백업 설정을 바꾸지 않음")
+}
+
+do { // AC-051 기본값과 메뉴 선택값 보존
+    let suite = "LowTideTests.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let settings = BatteryPreferences(defaults: prefs)
+    expect(settings.delay == 15, "최초 대기 시간 15초")
+    expect(BatteryPreferences.choices == [7, 10, 15, 30, 45], "메뉴의 다섯 가지 대기 시간")
+    for seconds in BatteryPreferences.choices {
+        settings.delay = seconds
+        expect(BatteryPreferences(defaults: prefs).delay == seconds, "종료 지연 \(seconds)초 저장")
+    }
+    settings.delay = 999
+    expect(settings.delay == 45, "메뉴에 없는 값은 저장하지 않음")
+    prefs.set(-5, forKey: "batteryDelaySeconds")
+    expect(settings.delay == 15, "잘못된 저장값은 기본값 사용")
+}
+
+// MARK: 배터리 전환 (AC-010, AC-045~049, AC-051)
+do {
+    for delay in BatteryPreferences.choices {
+        let rig = AppRig(["a"])
+        var rule = BatteryAppRule(source: .adapter)
+        func step(_ time: TimeInterval, _ source: BatteryAppRule.Source) {
+            rig.clock.uptime = time
+            rule.observe(source, enabled: true, delay: delay, now: time)
+            rig.block(rule.blocking ? ["a"] : [], changed: false)
+        }
+        step(0, .battery)
+        step(5, .battery)
+        step(Double(delay) - 0.1, .battery)
+        expect(rule.deadline == Double(delay) && rig.system.terminated.isEmpty, "중복 알림으로 \(delay)초 대기가 바뀌지 않음")
+        step(Double(delay), .battery)
+        step(Double(delay) + 1, .battery)
+        expect(rig.system.terminated == ["a"], "\(delay)초 후 한 번만 종료")
+        step(Double(delay) + 2, .adapter)
+        step(Double(delay) + 5, .adapter)
+        expect(rig.system.launched == ["a"], "대기가 끝나고 종료한 앱의 복원")
+    }
+}
+do { // AC-045, AC-047
+    for connectedAt in [6.0, 14.0, 15.0] {
+        let rig = AppRig(["a"])
+        var rule = BatteryAppRule(source: .adapter)
+        for (now, power) in [(0.0, BatteryAppRule.Source.battery), (connectedAt, .adapter), (25.0, .adapter)] {
+            rule.observe(power, enabled: true, delay: 15, now: now)
+            rig.block(rule.blocking ? ["a"] : [])
+        }
+        expect(rule.deadline == nil && rig.system.terminated.isEmpty && rig.system.launched.isEmpty && rig.stuckIDs.isEmpty,
+               "재연결 \(connectedAt)초, 종료와 재실행 모두 없음")
+        rule.observe(.battery, enabled: true, delay: 15, now: 26)
+        expect(rule.deadline == 41, "다시 분리하면 새로 셈")
+        rule.observe(.battery, enabled: false, delay: 15, now: 28)
+        rule.observe(.battery, enabled: false, delay: 15, now: 41)
+        expect(rule.deadline == nil && !rule.blocking, "해제 뒤 만료된 타이머 무시")
+    }
+}
+do { // AC-046, AC-048
+    let rig = AppRig(["a", "b"])
+    var rule = BatteryAppRule(source: .adapter)
+    rule.observe(.battery, enabled: true, delay: 15, now: 0)
+    rig.wait(9)
+    rule.observe(.battery, enabled: true, delay: 15, now: 9)
+    rig.wait(3)
+    rig.block(["a"])
+    expect(rig.system.terminated == ["a"] && !rule.blocking, "네트워크 규칙은 배터리 대기와 독립적")
+    rig.wait(3)
+    rule.observe(.battery, enabled: true, delay: 15, now: 15)
+    rig.block(rule.blocking ? ["a", "b"] : ["a"], changed: false)
+    expect(rig.system.terminated == ["a", "b"], "배터리 대기 완료, 먼저 종료한 앱은 중복 요청하지 않음")
+    rule.observe(.adapter, enabled: true, delay: 15, now: 16)
+    rule.observe(.adapter, enabled: true, delay: 15, now: 19)
+    rig.block(rule.blocking ? ["a", "b"] : ["a"])
+    expect(rig.system.launched == ["b"], "배터리 사유만 해제")
+    rig.block([])
+    expect(rig.system.launched == ["b", "a"], "두 사유 모두 해제 후 복원")
+}
+do { // AC-049
+    let rig = AppRig(["a"], stubborn: ["a"])
+    var rule = BatteryAppRule(source: .adapter)
+    rule.observe(.battery, enabled: true, delay: 15, now: 0)
+    rig.wait(15)
+    rule.observe(.battery, enabled: true, delay: 15, now: rig.clock.uptime)
+    rig.block(rule.blocking ? ["a"] : [])
+    rig.wait(9)
+    expect(rig.stuckIDs.isEmpty, "배터리 전환부터 24초에 강제 종료 질문 없음")
+    rig.wait(1)
+    expect(rig.stuckIDs == ["a"], "실제 종료 요청으로부터 10초 뒤 질문")
+}
+
+do { // AC-055 대기 중 선택을 바꿔도 현재 분리에는 영향 없음
+    for (first, next) in [(15, 7), (7, 45)] {
+        var rule = BatteryAppRule(source: .adapter)
+        rule.observe(.battery, enabled: true, delay: first, now: 0)
+        rule.observe(.battery, enabled: true, delay: next, now: Double(first) - 1)
+        expect(!rule.blocking && rule.deadline == Double(first), "진행 중인 대기 시간은 유지")
+        rule.observe(.battery, enabled: true, delay: next, now: Double(first))
+        expect(rule.blocking, "처음 선택한 시간이 되면 종료")
+        rule.observe(.adapter, enabled: true, delay: next, now: 30)
+        rule.observe(.adapter, enabled: true, delay: next, now: 33)
+        rule.observe(.battery, enabled: true, delay: next, now: 50)
+        expect(rule.deadline == 50 + Double(next), "다음 분리부터 변경한 시간 적용")
+    }
+}
+do { // AC-056 잠자기 전 만료 무효화, 전원 재확인과 대기 재시작
+    var rule = BatteryAppRule(source: .adapter)
+    rule.observe(.battery, enabled: true, delay: 15, now: 0)
+    rule.observe(.battery, enabled: true, delay: 7, now: 10)
+    rule.sleep()
+    rule.observe(.battery, enabled: true, delay: 7, now: 15)
+    expect(rule.deadline == nil && !rule.blocking, "잠자기 중 늦게 온 알림으로 종료하지 않음")
+    rule.wake()
+    rule.observe(.unknown, enabled: true, delay: 7, now: 98)
+    expect(rule.deadline == nil && !rule.blocking, "복귀 시 전원 확인 전에는 종료하지 않음")
+    var plugged = rule
+    plugged.observe(.adapter, enabled: true, delay: 7, now: 100)
+    expect(!plugged.blocking && plugged.waitingSeconds == nil && plugged.deadline == nil, "전원 어댑터로 복귀하면 취소")
+    rule.observe(.battery, enabled: true, delay: 7, now: 100)
+    rule.observe(.battery, enabled: true, delay: 7, now: 114)
+    expect(!rule.blocking && rule.deadline == 115, "깨어난 시점부터 원래 15초 대기")
+    rule.observe(.battery, enabled: true, delay: 7, now: 115)
+    expect(rule.blocking, "복귀 후 만료")
+    rule.sleep()
+    rule.wake()
+    rule.observe(.battery, enabled: true, delay: 7, now: 200)
+    expect(rule.blocking && rule.deadline == nil, "이미 차단 중이었다면 다시 대기하지 않음")
+}
+do { // AC-010, AC-047 앱 시작, 꺼진 규칙, 전원 불명확, 복귀 중 재분리
+    var rule = BatteryAppRule(source: .battery)
+    rule.observe(.battery, enabled: true, delay: 15, now: 3)
+    expect(rule.blocking, "배터리 전원으로 앱을 실행하면 기존처럼 판단")
+    rule.observe(.adapter, enabled: true, delay: 15, now: 5)
+    rule.observe(.battery, enabled: true, delay: 15, now: 6)
+    expect(rule.blocking && rule.deadline == nil, "잠깐의 전원 연결로 종료한 앱을 다시 열지 않음")
+    rule.observe(.adapter, enabled: false, delay: 15, now: 10)
+    rule.observe(.battery, enabled: true, delay: 15, now: 11)
+    rule.observe(.unknown, enabled: true, delay: 15, now: 26)
+    expect(!rule.blocking, "만료 순간 전원 불명확 시 대기")
+    rule.observe(.adapter, enabled: true, delay: 15, now: 27)
+    expect(!rule.blocking && rule.deadline == nil, "전원 확인 뒤 대기 취소")
+}
+
+do { // AC-037, AC-048, AC-049 진행 중인 요청과 사용자가 닫은 질문 구별
+    let rig = AppRig(["a"], stubborn: ["a"])
+    rig.block(["a"])
+    rig.wait(3)
+    rig.block(["a"], changed: true)  // 네트워크로 이미 종료 요청한 동안 전원 변화
+    rig.wait(4)
+    rig.block(["a"], changed: true)  // 어댑터 재연결
+    expect(rig.system.terminated == ["a"], "활성 종료 사유가 유지되면 전원 변화로 재요청하지 않음")
+    rig.wait(3)
+    expect(rig.stuckIDs == ["a"], "중복 조건에서도 최초 요청부터 10초 확인")
+    rig.dismiss()
+    rig.block(["a"], changed: true)
+    expect(rig.system.terminated == ["a", "a"], "닫은 질문은 실제 조건 변경 시에만 다시 요청")
+}
+do { // AC-003, AC-048 복귀 때 전원부터 확인돼도 경로 판정이 끝나기 전에는 복원 보류
+    let rig = AppRig(["a", "b"])
+    rig.apps.apply(blocked: ["a", "b"], conditionsChanged: true, networkTargets: ["a"], networkConfirmed: true)
+    rig.wait(1)
+    rig.apps.networkChanging(targets: ["a"])
+    rig.apps.apply(blocked: [], conditionsChanged: true, networkTargets: ["a"])
+    expect(rig.system.launched == ["b"], "경로 확인 전에는 네트워크 목록에 없는 앱만 복원")
+    rig.block(["a"])
+    expect(rig.system.terminated.count == 2 && rig.system.launched == ["b"], "제한된 경로로 확인되면 재실행 없음")
+    rig.block([])
+    expect(rig.system.launched == ["b", "a"], "일반 경로에서 한 번 복원")
+}
+
+do { // AC-003, AC-048 어댑터 연결 1초 뒤 네트워크 변경, 3초에 전원 복원, 4초에 경로 확정
+    let rig = AppRig(["a"])
+    var battery = BatteryAppRule(source: .battery)
+    battery.observe(.battery, enabled: true, delay: 15, now: 0)
+    rig.apps.apply(blocked: ["a"], conditionsChanged: true, networkTargets: ["a"], networkConfirmed: true)
+    battery.observe(.adapter, enabled: true, delay: 15, now: 1)
+    rig.wait(1)
+    rig.apps.networkChanging(targets: ["a"])
+    rig.wait(2)
+    battery.observe(.adapter, enabled: true, delay: 15, now: 4)
+    rig.apps.apply(blocked: battery.blocking ? ["a"] : [], conditionsChanged: false, networkTargets: ["a"])
+    rig.wait(1)
+    expect(!battery.blocking && rig.system.launched.isEmpty, "네트워크 전환 중 전원 복원으로 열지 않음")
+    rig.apps.apply(blocked: ["a"], conditionsChanged: true, networkTargets: ["a"], networkConfirmed: true)
+    expect(rig.system.terminated == ["a"] && rig.system.launched.isEmpty, "제한망에서 재실행과 재종료 없음")
+    rig.apps.networkChanging(targets: ["a"])
+    rig.apps.apply(blocked: [], conditionsChanged: true, networkTargets: ["a"], networkConfirmed: true)
+    expect(rig.system.launched == ["a"], "일반망 확정 시 복원")
+}
+
+do { // AC-003, AC-053 설정 변경이 네트워크 안정화 대기를 끝내지 않음
+    let rig = AppRig(["a"])
+    rig.apps.apply(blocked: ["a"], conditionsChanged: true, networkTargets: ["a"], networkConfirmed: true)
+    rig.apps.networkChanging(targets: ["a"])
+    rig.apps.apply(blocked: [], conditionsChanged: false, networkTargets: ["a"])
+    rig.wait(2)
+    expect(rig.apps.waitingForNetwork && rig.system.launched.isEmpty, "다른 조건이 하나라도 남아 있으면 확인 대기")
+    rig.apps.apply(blocked: [], conditionsChanged: false, networkTargets: [])
+    expect(rig.system.launched == ["a"] && rig.apps.waitingForNetwork, "전체 해제 시 해당 앱만 복원하고 경로 확정은 보류")
+    rig.apps.apply(blocked: [], conditionsChanged: false, networkTargets: ["a"], networkConfirmed: true)
+    expect(!rig.apps.waitingForNetwork && rig.system.launched == ["a"], "경로 확정 이후 중복 복원 없음")
+}
+
+do { // AC-037, AC-045, AC-047 충전기 전환 중 닫은 질문이 다시 나타나지 않음
+    let rig = AppRig(["a"], stubborn: ["a"])
+    var rule = BatteryAppRule(source: .battery)
+    var last = rule.settledSource
+    func applyPower(_ power: BatteryAppRule.Source, _ at: TimeInterval) {
+        rig.clock.uptime = at
+        rule.observe(power, enabled: true, delay: 15, now: at)
+        let current = rule.settledSource
+        rig.block(rule.blocking ? ["a"] : [], changed: last != current)
+        last = current
+    }
+    applyPower(.battery, 0)
+    rig.wait(10)
+    rig.dismiss()
+    applyPower(.adapter, 11)
+    expect(rig.system.terminated == ["a"], "복원 대기 중에는 닫은 앱에 종료 재요청 금지")
+    applyPower(.adapter, 14)
+    expect(!rig.apps.isWaiting && rig.stuckIDs.isEmpty, "전원 어댑터 복귀 후 종료 추적 해제")
+    applyPower(.battery, 15)
+    applyPower(.battery, 29)
+    expect(rig.system.terminated.count == 1, "다음 분리 후 대기 중 재요청 금지")
+    applyPower(.battery, 30)
+    expect(rig.system.terminated == ["a", "a"], "다음 분리 대기 만료 후 한 번만 종료 요청")
+}
+do { // AC-037, AC-048 네트워크로 남은 앱은 포트 이동 중 재요청하지 않음
+    let rig = AppRig(["a"], stubborn: ["a"])
+    var rule = BatteryAppRule(source: .adapter)
+    rig.block(["a"])
+    rig.wait(10)
+    rig.dismiss()
+    for (time, power) in [(11.0, BatteryAppRule.Source.battery), (17.0, .adapter), (26.0, .battery), (40.0, .battery), (41.0, .battery)] {
+        let previous = rule.settledSource
+        rule.observe(power, enabled: true, delay: 15, now: time)
+        rig.clock.uptime = time
+        rig.block(["a"], changed: rule.settledSource != previous)
+        expect(rig.system.terminated.count == (time < 41 ? 1 : 2), "실제 전원 전환이 확정될 때만 닫은 앱에 재요청")
+    }
 }
 
 // MARK: 명령 실행 (무해한 셸 명령)

@@ -35,6 +35,8 @@ LowTide에서 일하는 에이전트를 위한 짧은 안내다. 앱 소개와 �
 | 파일 | 역할 |
 |---|---|
 | `Sources/main.swift` | 네트워크·전원 감지, 실제 앱 종료와 실행, 메뉴 |
+| `Sources/NetworkAppRule.swift` | 네트워크 앱 종료 조건별 선택값과 조합 판단 |
+| `Sources/BatteryAppRule.swift` | 배터리 전환 대기 시간, 취소, 잠자기 복귀 판단 |
 | `Sources/AppGuard.swift` | 앱 종료와 다시 켜기 판단. 시스템을 직접 부르지 않는다 |
 | `Sources/QuitWindow.swift` | 강제 종료할지 묻는 창 |
 | `Sources/BackupGuard.swift` | 백업 판단. 시스템을 직접 부르지 않는다 |

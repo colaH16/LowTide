@@ -23,7 +23,8 @@ APP="$STAGE/LowTide.app"
 
 if [[ "$MODE" == "test" ]]; then
   swiftc -swift-version 5 -target arm64-apple-macos13.0 \
-    Tests/main.swift Sources/AppGuard.swift Sources/BackupGuard.swift Sources/BackupSystem.swift -o "$STAGE/tests"
+    Tests/main.swift Sources/AppGuard.swift Sources/NetworkAppRule.swift \
+    Sources/BatteryAppRule.swift Sources/BackupGuard.swift Sources/BackupSystem.swift -o "$STAGE/tests"
   "$STAGE/tests"
   exit 0
 fi

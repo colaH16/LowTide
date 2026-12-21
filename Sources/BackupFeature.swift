@@ -220,9 +220,9 @@ final class BackupFeature: NSObject {
         end.submenu = choices(Self.halfHours(including: current.quietEnd), selected: current.quietEnd, #selector(setQuietEnd(_:)), Self.clock)
         menu.addItem(end)
 
-        menu.addItem(item("배터리 사용 중에도 실행", #selector(toggleBattery), on: current.allowBattery))
+        menu.addItem(item("배터리 사용 시에도 실행", #selector(toggleBattery), on: current.allowBattery))
         menu.addItem(item("유선 연결일 때만 실행", #selector(toggleWired), on: current.wiredOnly))
-        menu.addItem(item("종량제 네트워크·핫스팟에서도 실행", #selector(toggleMetered), on: current.allowMetered))
+        menu.addItem(item("셀룰러 및 개인용 핫스팟 등에서도 실행", #selector(toggleMetered), on: current.allowMetered))
         if FileManager.default.fileExists(atPath: tmectlPath) {
             menu.addItem(.separator())
             menu.addItem(item("TimeMachineEditor 설정 가져오기", #selector(importEditor)))
@@ -318,7 +318,7 @@ final class BackupFeature: NSObject {
             alert.informativeText = """
             간격 \(Self.interval(imported.intervalMinutes))
             제외 시간대 \(imported.quietEnabled ? "\(Self.clock(imported.quietStart))~\(Self.clock(imported.quietEnd))" : "없음")
-            배터리 사용 중 \(imported.allowBattery ? "실행" : "실행 안 함")
+            배터리 사용 시 \(imported.allowBattery ? "실행" : "실행 안 함")
             \(imported.wiredOnly ? "유선 연결일 때만 실행" : "연결 종류 제한 없음")
             """
         case .failure(let error):

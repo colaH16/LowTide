@@ -6,8 +6,8 @@ import SystemConfiguration
 import UniformTypeIdentifiers
 
 // 앱 종료 규칙 두 개:
-// 1. 제한된 네트워크(저데이터 모드 / 종량제 / 아이폰 핫스팟)가 주 경로면 사용자가 고른 앱 종료
-// 2. 배터리 전원이면 사용자가 고른 앱 종료
+// 1. 주 경로에 선택한 네트워크 조건이 하나라도 맞으면 사용자가 고른 앱 종료
+// 2. 전원 어댑터를 분리한 뒤 선택한 시간 동안 배터리 전원을 쓰면 지정한 앱 종료
 // 어느 규칙에도 안 걸리게 되면 LowTide가 종료했던 앱만 다시 실행한다.
 // 종료를 요청한 앱의 추적과 다시 켜는 순서는 AppGuard가 정한다.
 // Time Machine 백업 제어는 이 규칙들과 별개다 (BackupFeature).
@@ -31,37 +31,35 @@ enum AppList: String {
     }
     var title: String {
         switch self {
-        case .network: return "제한 네트워크일 때 종료할 앱"
-        case .battery: return "배터리일 때 종료할 앱"
+        case .network: return "네트워크에 따라 종료할 앱"
+        case .battery: return "배터리 사용 시 종료할 앱"
         }
     }
 }
 
 enum Key {
-    static let enabled = "enabled"
-    static let includeExpensive = "includeExpensive"
-    static let detectHotspot = "detectHotspot"
     static let batteryEnabled = "batteryEnabled"
     static let killedByUs = "killedByUsIDs"
 }
 
-// 아이폰 개인용 핫스팟은 항상 172.20.10.0/28 대역, 라우터 172.20.10.1
+// iPhone 개인용 핫스팟을 보완 감지하기 위한 라우터 주소. 기기나 요금제를 식별하지 않는다.
 let iPhoneHotspotRouter = "172.20.10.1"
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSystem {
     private var monitor: NWPathMonitor?
     private var wifiMonitor: NWPathMonitor?
     private var statusItem: NSStatusItem!
-    private var debounce: DispatchWorkItem?
+    private var networkDebounce: DispatchWorkItem?
+    private var backupDebounce: DispatchWorkItem?
     private var lastPath: NWPath?
     private var wifiPath: NWPath?
     private var networkBlocking = false
-    private var batteryBlocking = false
+    private var battery = BatteryAppRule(source: .unknown)
+    private var batteryTimer: Timer?
+    private var batteryBlocking: Bool { battery.blocking }
     /// 마지막으로 판단한 네트워크와 전원. 실제로 달라졌을 때만 강제 종료를 다시 묻는다
     private var networkCondition = ""
     private var lastCondition: String?
-    /// 켠 뒤로 네트워크를 한 번이라도 판단했는지
-    private var networkKnown = false
     private var appsObservation: NSKeyValueObservation?
     private var quitTimer: Timer?
     /// 강제 종료 창에 보여준 목록. 창에서 한 대답은 여기에만 적용한다
@@ -72,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         conditions: { [unowned self] in self.backupConditions },
         log: { [unowned self] in self.log($0) },
         changed: { [unowned self] in self.updateIcon() },
-        networkRuleChanged: { [unowned self] in self.networkChanged() })
+        networkRuleChanged: { [unowned self] in self.backupNetworkChanged() })
     private lazy var apps = AppGuard(
         system: self, relaunchIDs: Set(defaults.stringArray(forKey: Key.killedByUs) ?? []), helpers: helperIDs,
         saveRelaunch: { [defaults] in defaults.set(Array($0), forKey: Key.killedByUs) })
@@ -87,18 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
             self.refreshApps()
         })
 
-    private var enabled: Bool {
-        get { defaults.object(forKey: Key.enabled) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Key.enabled) }
-    }
-    private var includeExpensive: Bool {
-        get { defaults.object(forKey: Key.includeExpensive) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Key.includeExpensive) }
-    }
-    private var detectHotspot: Bool {
-        get { defaults.object(forKey: Key.detectHotspot) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Key.detectHotspot) }
-    }
+    private let networkRule = NetworkAppRule(defaults: .standard)
+    private let batteryPreferences = BatteryPreferences(defaults: .standard)
     private var batteryEnabled: Bool {
         get { defaults.object(forKey: Key.batteryEnabled) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.batteryEnabled) }
@@ -109,6 +97,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
     private func setIDs(_ ids: [String], _ list: AppList) {
         defaults.set(ids, forKey: list.rawValue)
     }
+    private var networkTargets: Set<String> {
+        networkRule.hasActiveConditions ? Set(ids(.network)) : []
+    }
+
     /// 지금 종료 상태여야 하는 앱
     private var blockedIDs: Set<String> {
         var result = Set<String>()
@@ -141,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
             self, selector: #selector(willSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
 
+        battery = BatteryAppRule(source: currentPower)
         startMonitors()
 
         let context = Unmanaged.passUnretained(self).toOpaque()
@@ -148,8 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
             guard let context else { return }
             let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
             delegate.log("power source=\(delegate.powerSource)")
+            guard !delegate.battery.sleeping else { return }
             delegate.backup.conditionsChanged()
-            delegate.scheduleEvaluate()
+            delegate.applyAppRules()
         }, context)?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
@@ -163,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         wifiMonitor?.cancel()
         lastPath = nil
         wifiPath = nil
+        // 전원 복원이 먼저 끝나도 새 경로를 확인하기 전에는 네트워크 목록의 앱을 열지 않는다.
+        apps.networkChanging(targets: networkTargets)
 
         let monitor = NWPathMonitor(), wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
         self.monitor = monitor
@@ -179,38 +175,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
             DispatchQueue.main.async {
                 guard let self, let wifiMonitor, self.wifiMonitor === wifiMonitor else { return }
                 self.wifiPath = path
-                // VPN이 주 경로면 Wi-Fi 쪽 변화로 백업 판단이 바뀔 수 있다
-                self.networkChanged()
+                // 앱 규칙은 주 경로만 사용한다. VPN 아래 Wi-Fi는 백업 쪽에서 확인한다.
+                self.backupNetworkChanged()
             }
         }
         monitor.start(queue: .global(qos: .utility))
         wifiMonitor.start(queue: .global(qos: .utility))
     }
 
-    /// 네트워크 전환·충전기 접촉 불량 같은 깜빡임 방지
+    /// 네트워크 안정화 타이머. 전원과 백업 설정 변경으로 대기를 연장하지 않는다.
     private func scheduleEvaluate() {
-        debounce?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.evaluate() }
-        debounce = work
+        networkDebounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.evaluateNetworkApps(settled: true) }
+        networkDebounce = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
-    private func evaluate() {
-        // 연결 끊김 상태에서는 네트워크 판단 보류 (끊겼다 같은 제한 네트워크로 재접속하는 경우 대비)
-        if let path = lastPath, path.status == .satisfied {
-            networkKnown = true
-            networkBlocking = enabled && limitReason(path) != nil
+    // 앱 종료 설정 변경으로 백업 상태나 네트워크 확정 시각을 바꾸지 않는다.
+    private func evaluateNetworkApps(settled: Bool = false) {
+        guard !battery.sleeping else { return }
+        // 메뉴에서 옵션을 눌러도 전환 중인 경로를 확정하지 않는다.
+        // 전체 또는 모든 하위 조건을 끄면 경로와 관계없이 즉시 해제한다.
+        if !networkRule.hasActiveConditions {
+            networkBlocking = false
+        } else if (settled || !apps.waitingForNetwork), let path = lastPath, path.status == .satisfied {
+            networkBlocking = networkRule.matches(constrained: path.isConstrained,
+                                                  expensive: path.isExpensive, hotspot: router == iPhoneHotspotRouter)
             networkCondition = "\(path.isConstrained) \(path.isExpensive) \(primaryInterface ?? "-") \(router ?? "-")"
         }
-        if let path = lastPath { backup.setNetwork(backupMode(path)) }
-        batteryBlocking = batteryEnabled && onBattery
+        applyAppRules(networkConfirmed: settled && lastPath?.status == .satisfied)
+    }
 
-        let condition = "\(networkCondition) \(powerSource)"
+    private func applyAppRules(networkConfirmed: Bool = false) {
+        guard !battery.sleeping else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let previousDeadline = battery.deadline
+        let source = currentPower
+        battery.observe(source, enabled: batteryEnabled, delay: batteryPreferences.delay, now: now)
+        if previousDeadline != battery.deadline || batteryTimer == nil {
+            schedulePowerCheck(now: now, source: source)
+        }
+
+        let condition = "\(networkCondition) \(battery.settledSource)"
         let changed = lastCondition != nil && condition != lastCondition
         lastCondition = condition
-        apps.apply(blocked: blockedIDs, conditionsChanged: changed, held: networkKnown || !enabled ? [] : Set(ids(.network)))
+        apps.apply(blocked: blockedIDs, conditionsChanged: changed,
+                   networkTargets: networkTargets, networkConfirmed: networkConfirmed)
         refreshApps()
         updateIcon()
+    }
+
+    private func schedulePowerCheck(now: TimeInterval, source: BatteryAppRule.Source) {
+        batteryTimer?.invalidate()
+        batteryTimer = nil
+        guard let deadline = battery.deadline else { return }
+        // 전원을 알 수 없으면 다음 전원 알림까지 만료 여부를 보류한다.
+        if source == .unknown && now >= deadline { return }
+        let timer = Timer(timeInterval: max(0, deadline - now), repeats: false) { [weak self] fired in
+            guard let self, self.batteryTimer === fired else { return }
+            self.batteryTimer = nil
+            self.applyAppRules()
+        }
+        batteryTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func updateApps() {
@@ -247,16 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
     private var primaryInterface: String? { globalIPv4?["PrimaryInterface"] as? String }
     private var router: String? { globalIPv4?["Router"] as? String }
 
-    /// 주 경로(실제 트래픽이 나가는 경로)가 제한 네트워크인지. nil이면 제한 아님.
-    private func limitReason(_ path: NWPath) -> String? {
-        if path.isConstrained { return "저데이터 모드" }
-        if includeExpensive && path.isExpensive { return "종량제 네트워크" }
-        if detectHotspot && router == iPhoneHotspotRouter { return "아이폰 핫스팟" }
-        return nil
-    }
-
     /// 백업 제어용 네트워크 판단. 앱 종료 규칙의 설정과 무관하다.
-    /// 저데이터 막기를 끄면 저데이터 여부는 보지 않고 종량제·핫스팟인지만 본다.
+    /// 저데이터 막기를 끄면 저데이터 여부는 보지 않고 셀룰러 및 개인용 핫스팟 등에 해당하는지만 본다.
     private func backupMode(_ path: NWPath) -> NetworkMode {
         guard path.status == .satisfied else { return .uncertain }
         let blockLimited = backup.stopWhenLimited
@@ -273,16 +292,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         return .normal
     }
 
-    /// 막는 쪽은 바로 적용하고, 푸는 쪽은 evaluate()가 3초 지켜본 뒤 적용한다.
     private func networkChanged() {
-        if let path = lastPath {
-            switch backupMode(path) {
-            case .limited: backup.setNetwork(.limited)
-            case .uncertain: backup.disconnectDetected()
-            case let new: backup.detected(new)
-            }
-        }
+        guard !battery.sleeping else { return }
+        apps.networkChanging(targets: networkTargets)
         scheduleEvaluate()
+        backupNetworkChanged()
+    }
+
+    /// 백업 차단은 바로 적용하고 해제는 3초 지켜본다. 앱 종료 설정과 독립적이다.
+    private func backupNetworkChanged() {
+        backupDebounce?.cancel()
+        guard !battery.sleeping, let path = lastPath else { return }
+        switch backupMode(path) {
+        case .limited: backup.setNetwork(.limited)
+        case .uncertain: backup.disconnectDetected()
+        case let new: backup.detected(new)
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.battery.sleeping, let path = self.lastPath else { return }
+            self.backup.setNetwork(self.backupMode(path))
+        }
+        backupDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     private var isTunneled: Bool {
@@ -303,13 +334,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
 
     // 잠든 사이에는 예약을 시작하지 않고, 차단 중이었다면 계속 차단한다.
     @objc private func willSleep() {
-        debounce?.cancel()
+        networkDebounce?.cancel()
+        backupDebounce?.cancel()
+        battery.sleep()
+        apps.networkChanging(targets: networkTargets)
+        batteryTimer?.invalidate()
+        batteryTimer = nil
         backup.setNetwork(.uncertain)
     }
 
     @objc private func didWake() {
         backup.setNetwork(.confirming)
         startMonitors()
+        battery.wake()
+        applyAppRules()
         scheduleEvaluate()
     }
 
@@ -318,7 +356,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
     private var powerSource: String {
         IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() as String? ?? "unknown"
     }
-    private var onBattery: Bool { powerSource == kIOPMBatteryPowerKey }
+    private var currentPower: BatteryAppRule.Source {
+        switch powerSource {
+        case kIOPMBatteryPowerKey: return .battery
+        case kIOPMACPowerKey: return .adapter
+        default: return .unknown
+        }
+    }
+
+    private var powerDescription: String {
+        switch currentPower {
+        case .unknown: return "확인 중…"
+        case .adapter: return "전원 어댑터"
+        case .battery:
+            if let seconds = battery.waitingSeconds { return "배터리 전원 · 앱 종료 대기 중 (\(seconds)초)" }
+            return batteryBlocking ? "배터리 전원 → 차단 중" : "배터리 전원"
+        }
+    }
 
     // MARK: - Apps
 
@@ -418,12 +472,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         menu.addItem(disabled("네트워크: \(networkDescription)"))
         menu.addItem(disabled("  주 경로: \(primaryInterface ?? "-") · 라우터 \(router ?? "-")"))
         menu.addItem(disabled("  Wi-Fi: \(wifiDescription)"))
-        menu.addItem(disabled("전원: \(onBattery ? "배터리" : "어댑터")\(batteryBlocking ? " → 차단 중" : "")"))
+        menu.addItem(disabled("전원: \(powerDescription)"))
         menu.addItem(.separator())
 
-        menu.addItem(toggle("제한 네트워크에서 앱 종료", on: enabled, #selector(toggleEnabled)))
-        menu.addItem(toggle("종량제 네트워크에서도 앱 종료", on: includeExpensive, available: enabled, #selector(toggleExpensive)))
-        menu.addItem(toggle("아이폰 핫스팟에서도 앱 종료", on: detectHotspot, available: enabled, #selector(toggleHotspot)))
+        let enabled = networkRule.enabled
+        menu.addItem(toggle("네트워크에 따른 앱 종료 켜기", on: enabled, #selector(toggleEnabled)))
+        let filters = [
+            toggle("저데이터 모드", on: networkRule.includeConstrained, available: enabled, #selector(toggleConstrained)),
+            toggle("셀룰러 및 개인용 핫스팟 등", on: networkRule.includeExpensive, available: enabled, #selector(toggleExpensive)),
+            toggle("iPhone 개인용 핫스팟 추가 감지", on: networkRule.detectHotspot, available: enabled, #selector(toggleHotspot))
+        ]
+        for item in filters {
+            item.indentationLevel = 1
+            menu.addItem(item)
+        }
         menu.addItem(listMenuItem(.network))
         if installedIDs(.network).contains(where: isRunning) {
             menu.addItem(action("지금 종료", #selector(manualQuitNetwork)))
@@ -432,7 +494,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         }
         menu.addItem(.separator())
 
-        menu.addItem(toggle("배터리일 때 앱 종료", on: batteryEnabled, #selector(toggleBattery)))
+        menu.addItem(toggle("배터리 사용 시 앱 종료", on: batteryEnabled, #selector(toggleBattery)))
+        menu.addItem(batteryDelayMenu())
         menu.addItem(listMenuItem(.battery))
         menu.addItem(.separator())
 
@@ -443,6 +506,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
         menu.addItem(disabled("LowTide \(version)"))
         menu.addItem(NSMenuItem(title: "LowTide 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    private func batteryDelayMenu() -> NSMenuItem {
+        let selected = batteryPreferences.delay
+        let parent = NSMenuItem(title: "앱 종료 지연 · \(selected)초", action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        for seconds in BatteryPreferences.choices {
+            let item = action("\(seconds)초", #selector(selectBatteryDelay(_:)))
+            item.tag = seconds
+            item.state = seconds == selected ? .on : .off
+            menu.addItem(item)
+        }
+        parent.indentationLevel = 1
+        parent.submenu = menu
+        return parent
+    }
+
+    @objc private func selectBatteryDelay(_ sender: NSMenuItem) {
+        batteryPreferences.delay = sender.tag
     }
 
     /// 설치된 앱만 (기본 목록에 OneDrive 두 판이 다 들어 있으므로)
@@ -481,8 +563,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         guard let p = lastPath else { return "확인 중…" }
         guard p.status == .satisfied else { return "연결 없음" }
         // 앱 종료 옵션과 무관하게 실제 네트워크 종류를 보여준다
-        let kind = p.isConstrained ? "저데이터 모드" : router == iPhoneHotspotRouter ? "아이폰 핫스팟"
-            : p.isExpensive ? "종량제 네트워크" : "일반"
+        let kind = p.isConstrained ? "저데이터 모드" : router == iPhoneHotspotRouter ? "iPhone 개인용 핫스팟"
+            : p.isExpensive ? "데이터 요금이 부과될 수 있는 연결" : "일반"
         return kind + (networkBlocking ? " → 앱 종료 중" : "")
     }
 
@@ -490,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         guard let p = wifiPath, p.status == .satisfied else { return "연결 안 됨" }
         var parts: [String] = []
         if p.isConstrained { parts.append("저데이터 모드") }
-        if p.isExpensive { parts.append("종량제") }
+        if p.isExpensive { parts.append("데이터 요금이 부과될 수 있는 연결") }
         let flags = parts.isEmpty ? "일반" : parts.joined(separator: ", ")
         let isPrimary = p.availableInterfaces.contains { $0.name == primaryInterface }
         return isPrimary ? flags : "\(flags) (주 경로 아님)"
@@ -515,10 +597,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
         return item
     }
 
-    @objc private func toggleEnabled() { enabled.toggle(); evaluate() }
-    @objc private func toggleExpensive() { includeExpensive.toggle(); evaluate() }
-    @objc private func toggleHotspot() { detectHotspot.toggle(); evaluate() }
-    @objc private func toggleBattery() { batteryEnabled.toggle(); evaluate() }
+    @objc private func toggleEnabled() { networkRule.enabled.toggle(); evaluateNetworkApps() }
+    @objc private func toggleConstrained() { networkRule.includeConstrained.toggle(); evaluateNetworkApps() }
+    @objc private func toggleExpensive() { networkRule.includeExpensive.toggle(); evaluateNetworkApps() }
+    @objc private func toggleHotspot() { networkRule.detectHotspot.toggle(); evaluateNetworkApps() }
+    @objc private func toggleBattery() { batteryEnabled.toggle(); applyAppRules() }
 
     @objc private func addApp(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let list = AppList(rawValue: raw) else { return }
@@ -536,14 +619,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
             current.append(id)
         }
         setIDs(current, list)
-        evaluate()
+        applyAppRules()
     }
 
     @objc private func removeApp(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [String], pair.count == 2,
               let list = AppList(rawValue: pair[0]) else { return }
         setIDs(ids(list).filter { $0 != pair[1] }, list)
-        evaluate()
+        applyAppRules()
     }
 
     @objc private func toggleLoginItem() {
@@ -565,7 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AppSys
 
     @objc private func manualLaunchNetwork() {
         // 제한 네트워크 중 수동 실행이면 네트워크 규칙을 끄고 실행 (안 그러면 바로 다시 죽음)
-        if networkBlocking { enabled = false; networkBlocking = false }
+        if networkBlocking { networkRule.enabled = false; networkBlocking = false }
         let targets = installedIDs(.network)
         // OneDrive 두 판이 다 깔려 있어도 하나만 실행
         var names = Set<String>()

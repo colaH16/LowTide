@@ -2,26 +2,42 @@
 
 데이터나 배터리를 많이 쓰는 앱을 필요할 때 종료하고, 상황이 풀리면 다시 켜는 macOS 메뉴 막대 앱입니다.
 
-*A macOS menu bar app that quits data- or battery-hungry apps on limited networks (Low Data Mode, metered, iPhone hotspot) or on battery, and relaunches them afterwards. It also stops Time Machine backups in Low Data Mode and has its own backup scheduler.*
+*A macOS menu bar app that quits data- or battery-hungry apps on selected networks (Low Data Mode, cellular or Personal Hotspot) or after a delay on battery power, and relaunches them afterwards. It also stops Time Machine backups in Low Data Mode and has its own backup scheduler.*
 
 ## 왜 만들었나
 
-macOS의 저데이터 모드를 켜도 데이터를 계속 쓰는 앱이 있고, Time Machine도 VPN으로 NAS에 닿으면 핫스팟에서 백업을 시도합니다. 앱마다 일시정지를 누르는 대신, 네트워크와 전원을 보고 알아서 끄고 켜도록 만들었습니다.
+macOS의 저데이터 모드를 켜도 데이터를 계속 쓰는 앱이 있고, Time Machine도 VPN으로 NAS에 닿으면 개인용 핫스팟에서 백업을 시도합니다. 앱마다 일시정지를 누르는 대신, 네트워크와 전원을 보고 알아서 끄고 켜도록 만들었습니다.
 
 ## 기능
 
 | 기능 | 동작 | 기본값 |
 |---|---|---|
-| 제한 네트워크에서 앱 종료 | 저데이터 모드, 종량제 네트워크, 아이폰 핫스팟에서 고른 앱을 종료 | 켜짐 (Google Drive, OneDrive) |
-| 배터리일 때 앱 종료 | 충전기를 빼면 고른 앱을 종료 | 켜짐 (Silicon Scope) |
+| 네트워크에 따른 앱 종료 켜기 | 선택한 조건 중 하나라도 맞으면 목록의 앱을 종료 | 켜짐 (Google Drive, OneDrive) |
+| 배터리 사용 시 앱 종료 | 배터리 전원으로 전환한 뒤 선택한 시간이 지나면 목록의 앱을 종료 | 켜짐, 15초 (Silicon Scope) |
 | 저데이터 모드에서 백업 막기 | 누가 시작했든 실행 중인 Time Machine 백업을 중지하고 예약도 보류 | 켜짐 |
-| Time Machine 백업 예약 | 정한 간격마다 백업. 제외 시간대, 배터리, 유선, 종량제·핫스팟 조건 선택 | 꺼짐 |
+| Time Machine 백업 예약 | 정한 간격마다 백업. 제외 시간대, 전원 및 네트워크 조건 선택 | 꺼짐 |
 
 종료할 앱은 메뉴에서 바꿀 수 있습니다. 관리자 비밀번호는 필요 없습니다.
 
 ## 알아둘 점
 
-**앱 종료**
+**네트워크에 따른 앱 종료**
+
+전체 스위치를 끄면 아래 세 항목의 선택은 유지되고 네트워크 때문에 앱이 종료되지 않습니다. 켜면 선택한 조건 중 하나라도 맞을 때 종료합니다.
+
+- **저데이터 모드** — macOS에서 해당 연결에 저데이터 모드를 켰을 때 적용합니다. 처음 설치하거나 이전 버전에서 업데이트하면 이 항목은 기본으로 켜져 있습니다.
+- **셀룰러 및 개인용 핫스팟 등** — macOS가 데이터 요금이 부과될 수 있는 연결로 분류한 경우입니다. 실제 요금제는 확인하지 않습니다.
+- **iPhone 개인용 핫스팟 추가 감지** — 라우터 정보로 iPhone 개인용 핫스팟을 추정합니다. 이 항목을 꺼도 위 조건에 해당하면 앱이 종료될 수 있습니다.
+
+예를 들어 무제한 요금제의 개인용 핫스팟에 연결해도 앱을 계속 쓰고 싶다면 **저데이터 모드**만 선택하고 해당 연결의 저데이터 모드를 꺼 두세요. 앱 종료 설정은 Time Machine 백업 설정과 별개입니다.
+
+**배터리 사용 시 앱 종료**
+
+전원 어댑터를 다른 포트로 옮기는 동안에는 앱을 그대로 쓸 수 있습니다. **앱 종료 지연**에서 7초, 10초, 15초(기본), 30초, 45초 중 하나를 선택하세요. 이 시간 안에 전원 어댑터를 다시 연결하면 배터리로 인한 종료가 취소됩니다. 네트워크에 따른 앱 종료와 백업 판단은 계속 작동합니다.
+
+대기 중에 시간을 바꾸면 다음에 전원 어댑터를 분리할 때부터 적용됩니다. 대기 중에 Mac이 잠들면 깨어난 뒤 전원을 다시 확인합니다. 배터리 전원이면 처음 정한 시간만큼 다시 기다리고, 전원 어댑터가 연결돼 있으면 대기를 취소합니다.
+
+**종료와 다시 열기**
 
 - 상황이 풀리면 **LowTide가 종료한 앱만** 다시 켭니다.
 - 먼저 일반 종료를 요청합니다. 10초 안에 종료되지 않으면 **강제로 종료할지 묻고**, 고른 앱만 강제로 종료합니다. 강제로 종료하면 저장하지 않은 내용이 사라질 수 있습니다.

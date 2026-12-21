@@ -36,7 +36,7 @@ enum NetworkMode {
     /// 저데이터 모드. 실행 중인 백업을 중지하고 새로 시작하지 않는다.
     /// 막기 옵션이 꺼져 있으면 저데이터 모드여도 metered나 normal로 분류한다
     case limited
-    /// 종량제 네트워크나 아이폰 핫스팟 확정. 백업을 중지하지는 않고, 예약은 allowMetered일 때만 시작한다
+    /// 셀룰러 및 개인용 핫스팟 등으로 분류. 백업을 중지하지는 않고, 예약은 allowMetered일 때만 시작한다
     case metered
     /// 연결 끊김·미확정. 하던 일을 그대로 유지하고 새로 시작하지 않는다
     case uncertain
@@ -55,7 +55,7 @@ struct BackupSchedule: Codable, Equatable {
     var quietEnd = 9 * 60
     var allowBattery = true
     var wiredOnly = false
-    /// 종량제 네트워크와 아이폰 핫스팟에서도 실행. 저데이터 모드 막기가 켜져 있으면 그쪽이 우선한다
+    /// 셀룰러 및 개인용 핫스팟 등에서도 실행. 저데이터 모드 막기가 켜져 있으면 그쪽이 우선한다
     var allowMetered = false
 }
 
@@ -173,7 +173,7 @@ final class BackupController {
     var stopWhenLimited = true { didSet { if !stopWhenLimited { endBlocking() } } }
 
     private var mode = NetworkMode.confirming
-    /// 지금의 일반 또는 종량제 네트워크가 확정된 시각
+    /// 지금의 일반 또는 비용이 발생할 수 있는 네트워크가 확정된 시각
     private var settledSince: TimeInterval?
     private var lastStopCommand: TimeInterval?
     private var stopStarted: TimeInterval?
@@ -341,10 +341,10 @@ final class BackupController {
         switch mode {
         case .limited: return .blocked("저데이터 모드")
         case .uncertain, .confirming: return .blocked("네트워크 연결 확인 중")
-        case .metered where !schedule.allowMetered: return .blocked("종량제 네트워크 또는 핫스팟")
+        case .metered where !schedule.allowMetered: return .blocked("셀룰러 및 개인용 핫스팟 등")
         case .metered, .normal: break
         }
-        if !conditions.onAdapter && !schedule.allowBattery { return .blocked("어댑터 전원 아님") }
+        if !conditions.onAdapter && !schedule.allowBattery { return .blocked("전원 어댑터 연결 필요") }
         if !conditions.wired && schedule.wiredOnly { return .blocked("유선 연결 아님") }
 
         // 다른 예약과 겹치면 중복 실행되므로 시작하지 않는다
