@@ -4,6 +4,8 @@
 
 *A macOS menu bar app that quits data- or battery-hungry apps on limited networks (Low Data Mode, metered, iPhone hotspot) or on battery, and relaunches them afterwards. It also stops Time Machine backups in Low Data Mode and has its own backup scheduler.*
 
+[LowTide 소개 · cola16](https://dev.cola16.app/#lowtide)
+
 ## 왜 만들었나
 
 macOS의 저데이터 모드를 켜도 데이터를 계속 쓰는 앱이 있고, Time Machine도 VPN으로 NAS에 닿으면 핫스팟에서 백업을 시도합니다. 앱마다 일시정지를 누르는 대신, 네트워크와 전원을 보고 알아서 끄고 켜도록 만들었습니다.
