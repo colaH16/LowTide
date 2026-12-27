@@ -1,3 +1,5 @@
+<a href="https://dev.cola16.app/#lowtide"><img src="Resources/AppIcon-source.png" width="96" height="96" alt="LowTide"></a>
+
 # LowTide
 
 데이터나 배터리를 많이 쓰는 앱을 필요할 때 종료하고, 상황이 풀리면 다시 켜는 macOS 메뉴 막대 앱입니다.
